@@ -2,8 +2,8 @@
 ;;; one-click-simsun.lsp
 ;;; 一键统一宋体（YJST）：将当前图纸文字字体统一为宋体（SimSun）
 ;;;
-;;; 日期：2026-11-04
-;;; 状态：大图转换通过现场日志核验，正式命令入口待现场复测
+;;; 日期：2026-11-05
+;;; 状态：对象失败隔离与成功修改保留，原生 CAD 待复测
 ;;; 编码：开发源码 UTF-8（无 BOM）；CAD 加载请使用 output/gb2312/ 交付文件
 ;;;
 ;;; 依据：docs/AutoLISP一键统一宋体实施方案.md
@@ -84,8 +84,8 @@
 ;;   (setq res (OCS:addProblem res "error" "Blocks 集合接口不可用")))
 
 ;;; ------------------------- 全局状态 -------------------------
-(setq *OCS:Version*      "0.2.26")
-(setq *OCS:DiagnosticsVersion* "2026-11-04-formal-fast-v5")
+(setq *OCS:Version*      "0.2.28")
+(setq *OCS:DiagnosticsVersion* "2026-11-05-object-isolation-v7")
 (setq *OCS:TableContentCounts* nil)
 (setq *OCS:ScanContext* nil)
 (setq *OCS:CollectReverse* nil)
@@ -105,6 +105,7 @@
 (setq *OCS:TempState*    nil)   ; 临时状态（锁定层、表格再生、OSMODE 等）
 (setq *OCS:EscRequested* nil)   ; Esc/取消请求
 (setq *OCS:FaultPoint*   nil)   ; 故障注入点（OCS:TestFault 用）
+(setq *OCS:UnitFailures* nil *OCS:IsolationFatal* nil *OCS:IsolationBaseline* nil)
 
 ;;; 日期：2026-10-13。每次命令独立落盘；日志失败不得改变业务结果。
 (setq *OCS:LogPath* nil *OCS:LogEncoding* nil *OCS:LogError* nil)
@@ -652,7 +653,8 @@
 
 (defun OCS:refreshWatch (report / r *OCS:FailureMessage*)
   (if (and (member (OCS:assocd "status" report "") '("已完成" "部分完成" "无需修改"))
-           (= (OCS:assocd "errors" report 0) 0))
+           (= (OCS:assocd "recoverFailed" report 0) 0)
+           (or (= (OCS:assocd "errors" report 0) 0) (OCS:assocd "isolationVerified" report nil)))
     (progn
       ;; 无需修改的再次运行保留已有监视；重载后可从当前计划重新建立。
       (if (or (not *OCS:RefreshActive*)
@@ -2761,12 +2763,23 @@
   (setq count 0)
   (foreach edit (OCS:assocd "edits" data nil)
     (OCS:TestFault "table-write")
-    (setq r (OCS:tableSetText e (OCS:assocd "row" edit 0) (OCS:assocd "col" edit 0)
-      (OCS:assocd "content" edit 0) (OCS:assocd "after" edit "")))
-    (if (OCS:errp r) (OCS:fail (OCS:errmsg r)))
-    (if (not (equal (OCS:assocd "meta" edit nil)
-         (OCS:tableMeta e (OCS:assocd "row" edit 0) (OCS:assocd "col" edit 0) (OCS:assocd "content" edit 0)) 1e-9))
-      (OCS:fail "表格单元格非字体格式变化"))
+    (if (not (OCS:tableEditMatches e edit nil))
+      (OCS:fail "表格单元格内容、数据类型或格式在写入前变化"))
+    (if (= (OCS:assocd "writeMode" edit "text") "format")
+      (progn
+        (setq r (OCS:writeCall 'vla-SetDataFormat (list e (OCS:assocd "row" edit 0)
+          (OCS:assocd "col" edit 0) (OCS:assocd "content" edit 0)
+          (OCS:assocd "formatAfter" edit ""))))
+        (if (vl-catch-all-error-p r) (OCS:fail (vl-catch-all-error-message r))))
+      (progn
+        (setq r (OCS:tableSetText e (OCS:assocd "row" edit 0) (OCS:assocd "col" edit 0)
+          (OCS:assocd "content" edit 0) (OCS:assocd "after" edit "")))
+        (if (OCS:errp r) (OCS:fail (OCS:errmsg r)))))
+    (OCS:trace "TABLE_FONT_WRITE" (list "handle" (OCS:requireProp e 'Handle)
+      "row" (OCS:assocd "row" edit 0) "col" (OCS:assocd "col" edit 0)
+      "content" (OCS:assocd "content" edit 0) "mode" (OCS:assocd "writeMode" edit "text")))
+    (if (not (OCS:tableEditMatches e edit T))
+      (OCS:fail "表格单元格内容、数据类型、数值或非字体格式变化"))
     (setq count (1+ count)))
   (list "ok" T "contents" count)
 )
@@ -2944,10 +2957,12 @@
       (OCS:logFlush)
       (if *OCS:ConversionMode* (OCS:timerPhase "再生后读回校验"))
       (if (vl-catch-all-error-p r)
-        (list "ok" nil "error" (strcat "再生失败：" (vl-catch-all-error-message r)))
+        (progn (setq *OCS:IsolationFatal* T)
+          (list "ok" nil "error" (strcat "再生失败：" (vl-catch-all-error-message r))))
         (progn
           (setq r (OCS:readbackProbe))
-          (if (OCS:assocd "ok" r nil) (setq r (OCS:readbackStyles)))
+          (if (OCS:assocd "ok" r nil) (setq r (OCS:readbackStyles))
+            (setq *OCS:IsolationFatal* T))
           (if (OCS:assocd "ok" r nil) (OCS:readbackHosts) r))
       )
     )
@@ -2971,9 +2986,10 @@
 )
 
 ;; 样式读回：字体族为宋体、大字体为空、原参数一致
-(defun OCS:readbackStyles ( / ok details st ent e expected)
+(defun OCS:readbackStyles ( / ok details st ent e expected count)
   (setq ok T details nil)
   (foreach st (OCS:assocd "styles" *OCS:Plan* nil)
+    (setq count (length details))
     (setq ent (tblobjname "STYLE" (OCS:assocd "name" st "")))
     (if ent
       (progn
@@ -3002,6 +3018,8 @@
              (setq details (append details
                (list (list "STYLE_MISSING" (OCS:assocd "name" st ""))))))
     )
+    (if (> (length details) count)
+      (OCS:unitFailure "STYLE" (OCS:assocd "name" st "") "样式再生后字体或非字体参数校验失败"))
   )
   (list "ok" ok "details" details "error" (if ok nil (OCS:fmt details)))
 )
@@ -3012,7 +3030,7 @@
 ;;; 绝不无条件 UNDO Back 撤销用户上一条命令。
 ;;; =====================================================================
 
-(defun OCS:Rollback ( / r ok changed)
+(defun OCS:Rollback ( / r ok changed undoOk)
   (OCS:trace "ROLLBACK_BEGIN" (list "undoMark" *OCS:UndoMark* "wrote" *OCS:Wrote*))
   (setq *OCS:ProbeRegenPending* nil)
   (setq changed (and *OCS:UndoMark* *OCS:Wrote*))
@@ -3025,12 +3043,23 @@
           (progn
             (setq *OCS:UndoAttempted* T)
             (setq r (vl-catch-all-apply 'command-s (list "_.U")))
-            (if (vl-catch-all-error-p r) (setq ok nil)))))
+            (if (vl-catch-all-error-p r) (setq ok nil) (setq undoOk T)))))
       (if (not (OCS:restoreTempState)) (setq ok nil))
+      (if undoOk (OCS:rollbackRefresh))
       (if (not (OCS:rollbackReadbackOk)) (setq ok nil))
+      (if (not (OCS:isolationBaselineOk)) (setq ok nil))
       (OCS:trace "ROLLBACK_END" (list "ok" ok "undoAttempted" *OCS:UndoAttempted*))
       (setq *OCS:Wrote* nil)
       ok))
+)
+
+;; 日期：2026-11-05。内部 U 不触发运行结束后的撤销监视，必须自行刷新已恢复的数据。
+(defun OCS:rollbackRefresh ( / r)
+  (setq r (vl-catch-all-apply 'vla-Regen (list (OCS:activeDoc) 1)))
+  (OCS:trace "ROLLBACK_REFRESH" (list "ok" (not (vl-catch-all-error-p r))
+    "error" (if (vl-catch-all-error-p r) (vl-catch-all-error-message r) nil)))
+  (if (vl-catch-all-error-p r)
+    (princ "\n回滚后的显示刷新失败，请输入 REGENALL，并提供 YJSTLOG 日志。"))
 )
 
 ;; 回滚后读回：本次计划中的样式不得残留空大字体之外的转换痕迹
@@ -3052,9 +3081,7 @@
     (if (= (OCS:assocd "kind" target "") "table")
       (progn
         (foreach edit (OCS:assocd "edits" target nil)
-          (if (not (equal (OCS:assocd "before" edit "")
-                (OCS:mustCall 'vla-GetTextString (list e (OCS:assocd "row" edit 0)
-                  (OCS:assocd "col" edit 0) (OCS:assocd "content" edit 0))))) (setq ok nil)))
+          (if (not (OCS:tableEditMatches e edit nil)) (setq ok nil)))
         (if (not (equal (OCS:assocd "layout" target nil)
               (OCS:tableLayout e (OCS:assocd "rows" target 0) (OCS:assocd "cols" target 0)) 1e-9)) (setq ok nil)))
       (if (not (equal (OCS:assocd "text" target "")
@@ -3139,6 +3166,11 @@
                  "　表格内容项：" (itoa (OCS:assocd "tableContents" report 0))))
   (if (> (OCS:assocd "fieldFontsChanged" report 0) 0)
     (princ (strcat "\n表格字段包装字体修改：" (itoa (OCS:assocd "fieldFontsChanged" report 0)))))
+  (if (OCS:assocd "isolationVerified" report nil)
+    (princ (strcat "\n异常及关联项目恢复：" (itoa (OCS:assocd "isolatedObjects" report 0))
+      "；上列修改数量为最终保留结果，可按一次 Ctrl+Z 撤销。")))
+  (if (OCS:assocd "retainedUnknown" report nil)
+    (princ "\n恢复未通过校验，最终残留修改范围无法确认；上列数量不能作为成功修改依据。"))
   (princ (strcat "\n扫描块定义：" (itoa (OCS:assocd "blocks" report 0))
                  "　外参块跳过：" (itoa (OCS:assocd "xrefBlocks" report 0))
                  "　匿名显示块：" (itoa (OCS:assocd "displayBlocks" report 0))))
@@ -3308,6 +3340,9 @@
   (setq status (OCS:assocd "status" report "结果未知")
         uncovered (OCS:assocd "uncovered" report 0))
   (cond
+    ((and (= status "部分完成") (OCS:assocd "isolationVerified" report nil))
+     (strcat "\n==== YJST 部分完成：已保留通过校验的修改，"
+       (itoa (OCS:assocd "isolatedObjects" report 0)) " 个异常或关联项目已恢复；详情见日志。 ===="))
     ((or (> (OCS:assocd "errors" report 0) 0)
          (> (OCS:assocd "recoverFailed" report 0) 0)
          (not (member status (list "已完成" "无需修改" "部分完成"))))
@@ -3324,18 +3359,18 @@
 
 (defun c:YJSTFIX ()
   ;; 日期：2026-10-14。独立命令避开工具集同名 .NET YJST 入口；被旧版覆盖时拒绝执行。
-  (if (and (equal *OCS:Version* "0.2.26")
-           (equal *OCS:DiagnosticsVersion* "2026-11-04-formal-fast-v5"))
+  (if (and (equal *OCS:Version* "0.2.28")
+           (equal *OCS:DiagnosticsVersion* "2026-11-05-object-isolation-v7"))
     (c:YJST)
-    (princ "\n当前宋体脚本已被旧版覆盖。请重新 APPLOAD v0.2.26 修复文件，然后输入 YJSTFIX。"))
+    (princ "\n当前宋体脚本已被旧版覆盖。请重新 APPLOAD v0.2.28 修复文件，然后输入 YJSTFIX。"))
   (princ)
 )
 
 (defun c:YJSTDIAG ( / *OCS:UndoDiagEnabled*)
-  (if (and (equal *OCS:Version* "0.2.26")
-           (equal *OCS:DiagnosticsVersion* "2026-11-04-formal-fast-v5"))
+  (if (and (equal *OCS:Version* "0.2.28")
+           (equal *OCS:DiagnosticsVersion* "2026-11-05-object-isolation-v7"))
     (progn (setq *OCS:UndoDiagEnabled* T) (c:YJSTFIX))
-    (princ "\n诊断代码已被其他版本覆盖，请重新 APPLOAD v0.2.26 诊断文件。"))
+    (princ "\n诊断代码已被其他版本覆盖，请重新 APPLOAD v0.2.28 诊断文件。"))
   (princ)
 )
 
@@ -3447,8 +3482,207 @@
       ok))
 )
 
-;; 执行写入与检查（含回滚路径）
-(defun OCS:executeWrites ( / report stylesRes hostsRes verifyRes probe fieldRes)
+;;; 日期：2026-11-05。失败先原生撤销并核验，再排除异常单元重放；不手写恢复私有 CAD 数据。
+(defun OCS:unitBlockedP (kind id units / found unit)
+  (foreach unit units
+    (if (and (= kind (car unit)) (= (strcase id) (cadr unit))) (setq found T)))
+  found
+)
+
+(defun OCS:unitFailure (kind id message)
+  (if (or *OCS:EscRequested*
+          (OCS:strContains (strcase message) "CANCEL")
+          (OCS:strContains (strcase message) "CONSOLE BREAK")
+          (OCS:strContains (strcase message) "USER BREAK")
+          (OCS:strContains (strcase message) "QUIT / EXIT ABORT")
+          (OCS:strContains message "取消") (OCS:strContains message "中断"))
+    (setq *OCS:IsolationFatal* T)
+    (if (not (OCS:unitBlockedP kind id *OCS:UnitFailures*))
+      (progn
+        (setq *OCS:UnitFailures* (cons (list kind (strcase id) message) *OCS:UnitFailures*))
+        (OCS:trace "OBJECT_FAILURE" (list "kind" kind "id" id "error" message)))))
+)
+
+(defun OCS:unitCall (kind id fn args / r message)
+  (setq *OCS:FailureMessage* nil r (vl-catch-all-apply fn args))
+  (if (vl-catch-all-error-p r)
+    (progn
+      (setq message (OCS:errorText r))
+      (OCS:unitFailure kind id message)
+      (list "ok" nil "error" message))
+    r)
+)
+
+(defun OCS:tableUsesBlockedStyle (table units / rows cols info row col count n name found)
+  (setq rows (OCS:requireProp table 'Rows) cols (OCS:requireProp table 'Columns)
+        info (OCS:tableContentInfo table rows cols) row 0)
+  (while (< row rows)
+    (setq col 0)
+    (while (< col cols)
+      (setq count (nth (+ (* row cols) col) (OCS:assocd "counts" info nil)) n 0)
+      (if (not (numberp count)) (OCS:fail "无法确认表格样式依赖，停止隔离重试"))
+      (while (< n count)
+        (setq name (OCS:mustCall 'vla-GetTextStyle2 (list table row col n)))
+        (if (not (OCS:stringp name)) (OCS:fail "无法读取表格样式依赖，停止隔离重试"))
+        (if (OCS:unitBlockedP "STYLE" name units) (setq found T))
+        (setq n (1+ n)))
+      (setq col (1+ col)))
+    (setq row (1+ row)))
+  found
+)
+
+(defun OCS:targetUsesBlockedStyle (target units / hasStyles unit kind name)
+  (foreach unit units (if (= (car unit) "STYLE") (setq hasStyles T)))
+  (if hasStyles
+    (progn
+      (setq kind (OCS:assocd "kind" target ""))
+      (cond
+        ((= kind "table") (OCS:tableUsesBlockedStyle (OCS:assocd "obj" target nil) units))
+        ((member kind '("text" "mtext" "attrib" "attdef"))
+         (setq name (OCS:requireProp (OCS:assocd "obj" target nil) 'StyleName))
+         (OCS:unitBlockedP "STYLE" name units))
+        ;; 引线、标注等多层样式的依赖尚未完整建模，样式失败时一并保留原局部内容。
+        (T T))))
+)
+
+(defun OCS:prepareIsolationPlan (base blocked / plan baseline protected item id excluded
+                                      keptStyles oldStyles keptTargets oldTargets keptFields oldFields hasStyles unit)
+  (setq plan base baseline (list "styles" nil "targets" nil "fieldEdits" nil))
+  (foreach unit blocked
+    (if (= (car unit) "STYLE") (setq hasStyles T)
+      (setq excluded (cons (cadr unit) excluded))))
+  (foreach item (OCS:assocd "styles" base nil)
+    (if (OCS:unitBlockedP "STYLE" (OCS:assocd "name" item "") blocked)
+      (setq oldStyles (cons item oldStyles)) (setq keptStyles (cons item keptStyles))))
+  (foreach item (OCS:assocd "targets" base nil)
+    (setq id (OCS:assocd "handle" (OCS:assocd "host" item nil) "?"))
+    (if (OCS:targetUsesBlockedStyle item blocked) (setq excluded (cons (strcase id) excluded))))
+  (foreach item (OCS:assocd "fieldEdits" base nil)
+    (if (and hasStyles (OCS:tableUsesBlockedStyle (OCS:assocd "table" item nil) blocked))
+      (setq excluded (cons (strcase (OCS:assocd "tableHandle" item "?")) excluded))))
+  (foreach item (OCS:assocd "targets" base nil)
+    (setq id (strcase (OCS:assocd "handle" (OCS:assocd "host" item nil) "?")))
+    (if (member id excluded) (setq oldTargets (cons item oldTargets))
+      (setq keptTargets (cons item keptTargets))))
+  (foreach item (OCS:assocd "fieldEdits" base nil)
+    (if (member (strcase (OCS:assocd "tableHandle" item "?")) excluded)
+      (setq oldFields (cons item oldFields)) (setq keptFields (cons item keptFields))))
+  (foreach item (OCS:assocd "protectedCells" base nil)
+    (if (not (member (strcase (OCS:assocd "handle" item "?")) excluded))
+      (setq protected (cons item protected))))
+  (setq plan (OCS:putPair plan "styles" (reverse keptStyles))
+        plan (OCS:putPair plan "targets" (reverse keptTargets))
+        plan (OCS:putPair plan "fieldEdits" (reverse keptFields))
+        plan (OCS:putPair plan "protectedCells" (reverse protected))
+        baseline (OCS:putPair baseline "styles" (reverse oldStyles))
+        baseline (OCS:putPair baseline "targets" (reverse oldTargets))
+        baseline (OCS:putPair baseline "fieldEdits" (reverse oldFields)))
+  (list "plan" plan "baseline" baseline)
+)
+
+(defun OCS:isolationBaselineOk ( / ok r edit current child *OCS:Plan*)
+  (setq ok T)
+  (if *OCS:IsolationBaseline*
+    (progn
+      ;; 原生 Undo 已恢复整份对象；重放后只读确认排除项仍保持原始内容与数值。
+      (setq *OCS:Plan* (OCS:putPair *OCS:IsolationBaseline* "fieldEdits" nil)
+            r (vl-catch-all-apply 'OCS:rollbackReadbackOk nil))
+      (if (or (vl-catch-all-error-p r) (not r)) (setq ok nil))
+      (foreach edit (OCS:assocd "fieldEdits" *OCS:IsolationBaseline* nil)
+        (setq current (entget (OCS:assocd "ent" edit nil)) child (entget (OCS:assocd "childEnt" edit nil)))
+        (if (not (and
+          (equal (OCS:fieldDefinition current) (OCS:fieldDefinition (OCS:assocd "before" edit nil)))
+          (equal (OCS:fieldDefinition child) (OCS:fieldDefinition (OCS:assocd "childBefore" edit nil)))
+          (equal (OCS:fieldValueSignature child) (OCS:fieldValueSignature (OCS:assocd "childBefore" edit nil)) 1e-9)
+          (OCS:fieldTableLinkOk edit)
+          (equal (OCS:assocd "layout" edit nil)
+            (OCS:tableLayout (OCS:assocd "table" edit nil)
+              (OCS:requireProp (OCS:assocd "table" edit nil) 'Rows)
+              (OCS:requireProp (OCS:assocd "table" edit nil) 'Columns)) 1e-9))) (setq ok nil)))
+      (OCS:trace "ISOLATION_BASELINE" (list "ok" ok))))
+  ok
+)
+
+(defun OCS:isolationUnitCount (baseline / keys item key)
+  (foreach item (OCS:assocd "styles" baseline nil)
+    (setq keys (cons (list "STYLE" (strcase (OCS:assocd "name" item ""))) keys)))
+  (foreach item (OCS:assocd "targets" baseline nil)
+    (setq key (list "HOST" (strcase (OCS:assocd "handle" (OCS:assocd "host" item nil) "?"))))
+    (if (not (member key keys)) (setq keys (cons key keys))))
+  (foreach item (OCS:assocd "fieldEdits" baseline nil)
+    (setq key (list "HOST" (strcase (OCS:assocd "tableHandle" item "?"))))
+    (if (not (member key keys)) (setq keys (cons key keys))))
+  (length keys)
+)
+
+(defun OCS:executeWrites ( / base blocked report r done unit previous prepared attempts details
+                            *OCS:UnitFailures* *OCS:IsolationFatal* *OCS:IsolationBaseline*)
+  (setq base *OCS:Plan* attempts 0)
+  (while (not done)
+    (setq attempts (1+ attempts) *OCS:UnitFailures* nil *OCS:IsolationFatal* nil *OCS:FailureMessage* nil)
+    (setq r (vl-catch-all-apply 'OCS:executeAttempt nil))
+    (if (vl-catch-all-error-p r)
+      (progn
+        (setq *OCS:IsolationFatal* T
+              report (OCS:appendError (OCS:runStats (OCS:makeReport "预检失败") nil nil) *OCS:Stage* (OCS:errorText r)))
+        (if *OCS:UndoMark* (setq report (OCS:recoverReport report))))
+      (setq report r))
+    (setq done T)
+    (if (and (= (OCS:assocd "status" report "") "失败已回滚")
+             (not *OCS:IsolationFatal*) *OCS:UnitFailures*)
+      (progn
+        (setq previous (length blocked))
+        (foreach unit (reverse *OCS:UnitFailures*)
+          (if (not (OCS:unitBlockedP (car unit) (cadr unit) blocked)) (setq blocked (cons unit blocked))))
+        ;; 每次必须排除至少一个新单元；同一失败再次出现说明无法隔离，禁止无界重试。
+        (if (> (length blocked) previous)
+          (progn
+            (setq *OCS:FailureMessage* nil)
+            (setq prepared (vl-catch-all-apply 'OCS:prepareIsolationPlan (list base blocked)))
+            (if (vl-catch-all-error-p prepared)
+              (setq report (OCS:appendError report "ISOLATION" (OCS:errorText prepared)))
+              (progn
+                (setq *OCS:Plan* (OCS:assocd "plan" prepared nil)
+                      *OCS:IsolationBaseline* (OCS:assocd "baseline" prepared nil))
+                (setq r (vl-catch-all-apply 'OCS:hasPlannedWrites nil))
+                (if (vl-catch-all-error-p r)
+                  (setq report (OCS:appendError report "ISOLATION" (OCS:errorText r))))
+                (if (and (not (vl-catch-all-error-p r)) r)
+                  (progn
+                    (setq *OCS:UndoAttempted* nil)
+                    (if (OCS:beginUndoGroup)
+                      (progn
+                        (OCS:trace "ISOLATION_RETRY" (list "attempt" (1+ attempts) "excluded" (reverse blocked)))
+                        (princ (strcat "\n异常单元已恢复，排除 " (itoa (length blocked)) " 项后继续处理其余项目..."))
+                        (setq done nil))
+                      (progn
+                        (setq report (OCS:appendError report "UNDO" "无法为保留项目建立新的撤销分组，未重放"))
+                        (if *OCS:UndoMark* (setq report (OCS:recoverReport report)))))))))))))
+  )
+  (if (and blocked (member (OCS:assocd "status" report "") '("已完成" "部分完成" "无需修改")))
+    (progn
+      (foreach unit (reverse blocked) (setq details (cons (list (strcat (car unit) ":" (cadr unit)) (caddr unit)) details)))
+      (setq report (OCS:putPair report "status" "部分完成")
+            report (OCS:putPair report "errors" (length blocked))
+            report (OCS:putPair report "errorDetail" (reverse details))
+            report (OCS:putPair report "isolationVerified" T)
+            report (OCS:putPair report "isolatedObjects" (OCS:isolationUnitCount *OCS:IsolationBaseline*))
+            report (OCS:putPair report "isolatedDetails" (reverse blocked))
+            report (OCS:putPair report "isolationAttempts" attempts)
+            report (OCS:putPair report "stylesScanned" (length (OCS:assocd "styles" base nil))))
+      (OCS:trace "ISOLATION_RESULT" report)))
+  (if (member (OCS:assocd "status" report "") '("失败已回滚" "预检失败"))
+    (progn
+      ;; 整批恢复后的修改计数必须为零，不能把尝试过的写入当成最终保留。
+      (foreach unit '("stylesModified" "fontRunsChanged" "fieldFontsChanged" "tableContents")
+        (setq report (OCS:putPair report unit 0)))))
+  (if (= (OCS:assocd "status" report "") "恢复失败")
+    (setq report (OCS:putPair report "retainedUnknown" T)))
+  report
+)
+
+;; 执行一轮写入与检查；对象隔离调度由 OCS:executeWrites 负责。
+(defun OCS:executeAttempt ( / report stylesRes hostsRes verifyRes probe fieldRes)
   (setq report (OCS:makeReport "进行中"))
   (if (OCS:hasPlannedWrites)
     (progn
@@ -3468,7 +3702,9 @@
       (if *OCS:ConversionMode* (OCS:timerPhase "写入局部字体覆盖"))
       (OCS:setStage "写入字段包装字体")
       (setq fieldRes (OCS:applyFieldFontEdits))
-      (setq hostsRes (OCS:applyAllHosts))))
+      (if (OCS:assocd "error" fieldRes nil)
+        (setq report (OCS:appendError report "FIELD" (OCS:assocd "error" fieldRes "")))
+        (setq hostsRes (OCS:applyAllHosts)))))
   (if (OCS:assocd "error" hostsRes nil)
     (setq report (OCS:appendError report "HOST" (OCS:assocd "error" hostsRes ""))))
   (setq report (OCS:runStats report stylesRes hostsRes))
@@ -3478,7 +3714,8 @@
   (if *OCS:ConversionMode* (OCS:timerPhase "恢复临时状态"))
   (OCS:setStage "恢复临时状态")
   (if (not (OCS:restoreTempState))
-    (setq report (OCS:appendError report "RESTORE" "临时状态恢复失败")))
+    (progn (setq *OCS:IsolationFatal* T)
+      (setq report (OCS:appendError report "RESTORE" "临时状态恢复失败"))))
   (if (= (OCS:assocd "errors" report 0) 0)
     (progn
       (OCS:timerPhase "再生与读回校验")
@@ -3489,11 +3726,15 @@
         (setq report (OCS:appendError report "VERIFY" (OCS:assocd "error" verifyRes "读回失败")))
         (if (not (OCS:readbackFieldFontEdits))
           (setq report (OCS:appendError report "FIELD" "再生后字段代码或非字体数据变化"))
-          (setq report (OCS:verifyProtectedCells report))))))
+           (if (not (OCS:isolationBaselineOk))
+             (progn (setq *OCS:IsolationFatal* T)
+               (setq report (OCS:appendError report "ISOLATION" "排除项目的原始数据受到影响，停止保留修改")))
+             (setq report (OCS:verifyProtectedCells report)))))))
   (if (> (OCS:assocd "errors" report 0) 0)
     (OCS:recoverReport report)
     (if (not (OCS:endUndoGroup))
-      (OCS:recoverReport (OCS:appendError report "UNDO" "关闭撤销分组失败"))
+      (progn (setq *OCS:IsolationFatal* T)
+        (OCS:recoverReport (OCS:appendError report "UNDO" "关闭撤销分组失败")))
       (progn
         ;; 日期：2026-10-13。额外天正核查由 YJSTCHECK 按需执行，转换读回与回滚校验仍保留。
         (OCS:putPair report "status"
@@ -3532,8 +3773,8 @@
   (c:YJST))
 
 (defun OCS:performanceCommand (mode / *OCS:ConversionMode* result report recovered)
-  (if (and (equal *OCS:Version* "0.2.26")
-           (equal *OCS:DiagnosticsVersion* "2026-11-04-formal-fast-v5"))
+  (if (and (equal *OCS:Version* "0.2.28")
+           (equal *OCS:DiagnosticsVersion* "2026-11-05-object-isolation-v7"))
     (progn
       (setq *OCS:ConversionMode* mode)
       (if (equal mode 'styles) (princ "\n内部样式对照：仅处理共享文字样式。"))
@@ -3549,7 +3790,7 @@
           (vl-catch-all-apply 'OCS:logFlush nil)
           (setq *OCS:TraceActive* nil *OCS:Running* nil)
           (princ (strcat "\nYJST 命令已中断，原因 " (vl-catch-all-error-message result) "。输入 YJSTLOG 查看记录。")))))
-    (princ "\n宋体脚本已被其他版本覆盖，请重新 APPLOAD v0.2.26 文件。"))
+    (princ "\n宋体脚本已被其他版本覆盖，请重新 APPLOAD v0.2.28 文件。"))
   (princ))
 
 (defun c:YJSTCHECK ( / r report *OCS:CheckOnly* *OCS:Plan* *OCS:FailureMessage*)
@@ -3704,12 +3945,13 @@
     (if (and (not err) (not (and ent (OCS:styleIsTarget ent))))
       (progn
         (OCS:TestFault "style-write")
-        (setq r (OCS:ApplyStyle (OCS:activeDoc) st))
+        (setq r (OCS:unitCall "STYLE" (OCS:assocd "name" st "") 'OCS:ApplyStyle (list (OCS:activeDoc) st)))
         (if (OCS:assocd "ok" r nil)
           (progn
             (setq modified (1+ modified))
             (setq st (OCS:putPair st "fontExpected" (OCS:assocd "fontExpected" r nil))))
-          (setq err (OCS:assocd "error" r "未知错误"))
+          (progn (setq err (OCS:assocd "error" r "未知错误"))
+            (OCS:unitFailure "STYLE" (OCS:assocd "name" st "") err))
         )
       )
     )
@@ -3733,12 +3975,14 @@
         (setq data target)
         (if (/= (OCS:assocd "kind" data "") "table")
           (setq data (OCS:putPair data "text" (OCS:assocd "newText" data ""))))
-        (setq r (OCS:WriteHost host data))
+        (setq r (OCS:unitCall "HOST" (OCS:assocd "handle" host "?") 'OCS:WriteHost (list host data)))
         (if (OCS:assocd "ok" r nil)
           (progn
             (setq changes (+ changes (OCS:assocd "changes" target 0)))
             (setq tableContents (+ tableContents (OCS:assocd "contents" r 0))))
-          (setq err (strcat (OCS:assocd "handle" host "?") ": " (OCS:assocd "error" r "写入失败")))))))
+          (progn
+            (setq err (strcat (OCS:assocd "handle" host "?") ": " (OCS:assocd "error" r "写入失败")))
+            (OCS:unitFailure "HOST" (OCS:assocd "handle" host "?") err))))))
   (list "changes" changes "tableContents" tableContents "error" err)
 )
 
@@ -3890,6 +4134,56 @@
 (defun OCS:tableMeta (e row col content)
   (list (vla-GetTextStyle2 e row col content) (vla-GetTextHeight2 e row col content)
         (vla-GetCellAlignment e row col) (OCS:colorSnapshot (vla-GetCellContentColor e row col)))
+)
+
+;; 日期：2026-11-05。GetContentType=1 同时包含数值与字符串，不能据此回写显示文字。
+(defun OCS:tableValueState (e row col content / dataType unitType value)
+  (OCS:mustCall 'vla-GetDataType2 (list e row col content 'dataType 'unitType))
+  (setq value (OCS:normalValue (OCS:mustCall 'vla-GetValue (list e row col content))))
+  (list dataType unitType value)
+)
+
+(defun OCS:planTableTextEdit (e row col content raw normalized / state format scan mode reason)
+  (setq state (OCS:tableValueState e row col content)
+        format (OCS:mustCall 'vla-GetDataFormat (list e row col content)))
+  (if (not (OCS:stringp format)) (OCS:fail "表格单元格数据格式未返回字符串"))
+  (setq scan (OCS:NormalizeFontRuns format (OCS:fontTarget)))
+  (cond
+    ((not (or (and (member (car state) '(1 2)) (numberp (caddr state)))
+              (and (equal (car state) 4) (OCS:stringp (caddr state)))))
+     (setq reason "数据类型尚未适配安全字体写入"))
+    ((OCS:assocd "issues" scan nil) (setq reason "数据格式无法完整解析"))
+    ((> (OCS:assocd "changes" scan 0) 0) (setq mode "format"))
+    ((numberp (caddr state)) (setq reason "数值显示字体不在已知数据格式中，保留原值"))
+    (T (setq mode "text")))
+  (if reason
+    (list "reason" reason)
+    (list "edit" (list "row" row "col" col "content" content "before" raw
+      "after" (OCS:assocd "text" normalized raw) "meta" (OCS:tableMeta e row col content)
+      "writeMode" mode "valueBefore" state "formatBefore" format
+      "formatAfter" (if (= mode "format") (OCS:assocd "text" scan format) format))))
+)
+
+(defun OCS:tableEditMatches (e edit after / row col content before current valueOk format text ok expected)
+  (setq row (OCS:assocd "row" edit 0) col (OCS:assocd "col" edit 0)
+        content (OCS:assocd "content" edit 0) before (OCS:assocd "valueBefore" edit nil)
+        current (OCS:tableValueState e row col content)
+        format (OCS:mustCall 'vla-GetDataFormat (list e row col content))
+        text (OCS:mustCall 'vla-GetTextString (list e row col content))
+        expected before)
+  (if (and after (= (OCS:assocd "writeMode" edit "text") "text"))
+    (setq expected (list (car before) (cadr before)
+      (OCS:assocd "text" (OCS:NormalizeFontRuns (caddr before) (OCS:fontTarget)) (caddr before)))))
+  (setq valueOk (equal expected current 1e-9)
+        ok (and valueOk
+          (equal format (OCS:assocd (if after "formatAfter" "formatBefore") edit nil))
+          (equal text (OCS:assocd (if after "after" "before") edit nil))
+          (equal (OCS:assocd "meta" edit nil) (OCS:tableMeta e row col content) 1e-9)))
+  (if (not ok)
+    (OCS:trace "TABLE_VALUE_MISMATCH" (list "handle" (OCS:requireProp e 'Handle)
+      "row" row "col" col "content" content "after" after
+      "before" before "current" current "valueOk" valueOk "format" format "text" text)))
+  ok
 )
 (defun OCS:indexErrorP (r / msg)
   (and (vl-catch-all-error-p r)
@@ -4158,9 +4452,7 @@
           "currentCode" (if current (car (car current)) nil)) nil)
 )
 
-(defun OCS:applyFieldFontEdits ( / edit ent before current childCurrent after r count tables table handle updated definitionOk childOk valueOk linkOk)
-  (setq count 0 tables nil updated nil)
-  (foreach edit (OCS:assocd "fieldEdits" *OCS:Plan* nil)
+(defun OCS:applyOneFieldFontEdit (edit / ent before current childCurrent after r definitionOk childOk valueOk linkOk)
     (setq ent (OCS:assocd "ent" edit nil) before (OCS:assocd "before" edit nil)
           current (entget ent) childCurrent (entget (OCS:assocd "childEnt" edit nil)))
     (setq definitionOk (equal (OCS:fieldDefinition before) (OCS:fieldDefinition current))
@@ -4186,21 +4478,33 @@
     (if (not (equal (OCS:fieldDefinition current) (OCS:fieldDefinition after)))
       (OCS:fail (strcat "FIELD " (OCS:assocd "handle" edit "?") " 写入后公式或关联变化")))
     (setq edit (OCS:putPair edit "afterDefinition" (OCS:fieldDefinition after)))
-    (setq updated (cons edit updated))
-    (setq count (1+ count))
-    (if (not (member (OCS:assocd "tableHandle" edit nil) tables))
-      (setq tables (cons (OCS:assocd "tableHandle" edit nil) tables))))
+    edit
+)
+
+(defun OCS:applyFieldFontEdits ( / edit r count tables table handle updated err)
+  (setq count 0 tables nil updated nil)
+  (foreach edit (OCS:assocd "fieldEdits" *OCS:Plan* nil)
+    (if (not err)
+      (progn
+        (setq r (OCS:unitCall "HOST" (OCS:assocd "tableHandle" edit "?") 'OCS:applyOneFieldFontEdit (list edit)))
+        (if (OCS:assocd "error" r nil) (setq err (OCS:assocd "error" r "字段写入失败"))
+          (progn
+            (setq edit r count (1+ count))
+            (if (not (member (OCS:assocd "tableHandle" edit nil) tables))
+              (setq tables (cons (OCS:assocd "tableHandle" edit nil) tables)))))))
+    ;; 写入中途失败也保留完整基线，原生撤销后须核对所有字段。
+    (setq updated (cons edit updated)))
   (setq *OCS:Plan* (OCS:putPair *OCS:Plan* "fieldEdits" (reverse updated)))
   (foreach handle tables
-    (setq table nil)
-    (foreach edit (OCS:assocd "fieldEdits" *OCS:Plan* nil)
-      (if (= (OCS:assocd "tableHandle" edit nil) handle)
-        (setq table (OCS:assocd "table" edit nil))))
-    ;; 日期：2026-10-14。ActiveX 必须显式传入 bForceUpdate；字段写入后强制更新显示块。
-    (setq r (OCS:writeCall 'vla-RecomputeTableBlock (list table :vlax-true)))
-    (if (vl-catch-all-error-p r)
-      (OCS:fail (strcat "表格 " handle " 重建显示块失败：" (vl-catch-all-error-message r)))))
-  (list "changed" count)
+    (if (not err)
+      (progn
+        (setq table nil)
+        (foreach edit (OCS:assocd "fieldEdits" *OCS:Plan* nil)
+          (if (= (OCS:assocd "tableHandle" edit nil) handle) (setq table (OCS:assocd "table" edit nil))))
+        ;; 日期：2026-10-14。ActiveX 必须显式传入 bForceUpdate；字段写入后强制更新显示块。
+        (setq r (OCS:unitCall "HOST" handle 'OCS:writeCall (list 'vla-RecomputeTableBlock (list table :vlax-true))))
+        (if (OCS:assocd "error" r nil) (setq err (strcat "表格 " handle " 重建显示块失败：" (OCS:assocd "error" r "")))))))
+  (list "changed" count "error" err)
 )
 
 (defun OCS:readbackFieldFontEdits ( / ok edit current childCurrent definitionOk childOk valueOk linkOk layoutOk)
@@ -4219,10 +4523,20 @@
                             (OCS:requireProp (OCS:assocd "table" edit nil) 'Rows)
                             (OCS:requireProp (OCS:assocd "table" edit nil) 'Columns)) 1e-9))
     (OCS:trace "FIELD_FONT_READBACK" (list "handle" (OCS:assocd "handle" edit "?")
+      "table" (OCS:assocd "tableHandle" edit nil) "row" (OCS:assocd "row" edit 0)
+      "col" (OCS:assocd "col" edit 0)
       "definitionOk" definitionOk "childOk" childOk "valueOk" valueOk
       "tableLinkOk" linkOk "layoutOk" layoutOk))
+    (if (not valueOk)
+      (OCS:trace "FIELD_VALUE_MISMATCH" (list "handle" (OCS:assocd "handle" edit "?")
+        "child" (OCS:assocd 5 childCurrent nil)
+        "before" (OCS:fieldValueSignature (OCS:assocd "childBefore" edit nil))
+        "current" (OCS:fieldValueSignature childCurrent))))
     (if (not (and definitionOk childOk valueOk linkOk layoutOk))
-      (setq ok nil)))
+      (progn
+        (setq ok nil)
+        (OCS:unitFailure "HOST" (OCS:assocd "tableHandle" edit "?")
+          (strcat "字段 " (OCS:assocd "handle" edit "?") " 再生后代码、关联、数值或布局校验失败")))))
   ok
 )
 
@@ -4363,7 +4677,7 @@
   (OCS:putPair report "tableProtectedDetails" (reverse details))
 )
 
-(defun OCS:tableReadCell (e row col / state typ merge label edits partial n count raw new fid formula changes edit)
+(defun OCS:tableReadCell (e row col / state typ merge label edits partial n count raw new fid formula changes edit planned)
   (setq label (strcat "单元格[" (itoa row) "," (itoa col) "]")
         edits nil partial nil changes 0)
   (OCS:trace "TABLE_CELL" (list row col))
@@ -4399,9 +4713,10 @@
                     (if (OCS:assocd "issues" new nil) (OCS:fail (strcat label " 字体格式不完整")))
                     (if (> (OCS:assocd "changes" new 0) 0)
                       (progn
-                        (setq edit (list "row" row "col" col "content" n "before" raw
-                          "after" (OCS:assocd "text" new raw) "meta" (OCS:tableMeta e row col n)))
-                        (setq edits (cons edit edits) changes (+ changes (OCS:assocd "changes" new 0)))))))
+                        (setq planned (OCS:planTableTextEdit e row col n raw new))
+                        (if (setq edit (OCS:assocd "edit" planned nil))
+                          (setq edits (cons edit edits) changes (+ changes (OCS:assocd "changes" new 0)))
+                          (setq partial (cons (strcat label "：" (OCS:assocd "reason" planned "无法安全写入")) partial)))))))
                 (setq n (1+ n)))))))))
   (list "edits" (reverse edits) "partial" partial "changes" changes)
 )
@@ -4485,25 +4800,32 @@
         (vla-get-Red color) (vla-get-Green color) (vla-get-Blue color)
         (vla-get-BookName color) (vla-get-ColorName color))
 )
-(defun OCS:readbackHosts ( / ok target e edit)
+(defun OCS:readbackOneHost (target / ok e edit)
   (setq ok T)
-  (foreach target (OCS:assocd "targets" *OCS:Plan* nil)
     (setq e (OCS:assocd "obj" target nil))
     (if (not (equal (OCS:assocd "before" target nil) (OCS:hostSnapshot e) 1e-9)) (setq ok nil))
     (if (= (OCS:assocd "kind" target "") "table")
       (progn
         (foreach edit (OCS:assocd "edits" target nil)
-          (if (or (not (equal (OCS:assocd "after" edit "")
-                (vla-GetTextString e (OCS:assocd "row" edit 0) (OCS:assocd "col" edit 0) (OCS:assocd "content" edit 0))))
-              (not (equal (OCS:assocd "meta" edit nil)
-                (OCS:tableMeta e (OCS:assocd "row" edit 0) (OCS:assocd "col" edit 0) (OCS:assocd "content" edit 0)) 1e-9)))
+          (if (not (OCS:tableEditMatches e edit T))
             (setq ok nil)))
         (if (or (not (equal (OCS:assocd "suppressed" target nil) (vla-get-RegenerateTableSuppressed e)))
                 (not (equal (OCS:assocd "layout" target nil)
                   (OCS:tableLayout e (OCS:assocd "rows" target 0) (OCS:assocd "cols" target 0)) 1e-9)))
           (setq ok nil)))
       (if (not (equal (OCS:assocd "newText" target "")
-            (OCS:assocd "text" (OCS:ReadHost (OCS:assocd "host" target nil)) ""))) (setq ok nil))))
+            (OCS:assocd "text" (OCS:ReadHost (OCS:assocd "host" target nil)) ""))) (setq ok nil)))
+  ok
+)
+
+(defun OCS:readbackHosts ( / ok target r id)
+  (setq ok T)
+  (foreach target (OCS:assocd "targets" *OCS:Plan* nil)
+    (setq id (OCS:assocd "handle" (OCS:assocd "host" target nil) "?")
+          r (OCS:unitCall "HOST" id 'OCS:readbackOneHost (list target)))
+    (if (or (not r) (and (OCS:consp r) (OCS:assocd "error" r nil)))
+      (progn (setq ok nil)
+        (OCS:unitFailure "HOST" id "再生后文字内容或非字体参数与计划不一致"))))
   (list "ok" ok "error" (if ok nil "再生后文字内容或非字体参数与计划不一致"))
 )
 
