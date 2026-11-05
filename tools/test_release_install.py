@@ -1,7 +1,7 @@
 """Exercise fresh and in-use upgrades with an isolated Inno installer.
 
-Date: 2026-10-29
-All installation paths, the fake CAD process and the locked files are fixtures.
+Date: 2026-11-05
+Installation paths, registry roots, the fake CAD process and locked files are fixtures.
 """
 from pathlib import Path
 import argparse
@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = ROOT / "Zyf.autoCAD/bin/Release/net47"
+VERSION = ET.parse(ROOT / "Zyf.autoCAD/ZYF.autoCAD.csproj").findtext("./PropertyGroup/InformationalVersion")
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 
 
@@ -29,19 +30,23 @@ def files(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
-def fixture(case, compiler):
+def fixture(case, compiler, registry_root=None):
     case.mkdir(parents=True)
     install = case / "install 中文 space"
     plugins = case / "plugins"
     plugins.mkdir()
+    registry_root = registry_root or ("Software\\ZYFTools\\Tests\\" + str(uuid.uuid4()) + "\\AutoCAD")
+    fixture_id = str(uuid.uuid4())
     script = (ROOT / "installer/ZYFTools.iss").read_text(encoding="utf-8-sig")
     replacements = {
         '#define ProjectRoot "G:\\rust\\CADTools"': f'#define ProjectRoot "{ROOT}"',
-        'AppId={{D33FF8C5-66B0-4F5C-A4C0-1094E75BE7A5}': 'AppId={{' + str(uuid.uuid4()) + '}',
+        'AppId={{D33FF8C5-66B0-4F5C-A4C0-1094E75BE7A5}': 'AppId={{' + fixture_id + '}',
+        'SetupMutex=ZYFTools-Installer-D33FF8C5-66B0-4F5C-A4C0-1094E75BE7A5': 'SetupMutex=ZYFTools-Test-' + fixture_id,
         'DefaultDirName={autopf}\\ZYFTools': f'DefaultDirName={install}',
         'OutputDir={#ProjectRoot}\\dist': f'OutputDir={case}',
         'PrivilegesRequired=admin': 'PrivilegesRequired=lowest\nCreateUninstallRegKey=no\nUsePreviousAppDir=no',
         "ExpandConstant('{commonappdata}\\Autodesk\\ApplicationPlugins')": f"'{plugins}'",
+        "'Software\\Autodesk\\AutoCAD'": f"'{registry_root}'",
         "'acad.exe'": "'cadtools-release-fixture-acad.exe'",
         "'09 CAD开图自动选字体.exe'": "'cadtools-release-fixture-font.exe'",
     }
@@ -59,7 +64,7 @@ def active_slot(bundle):
     manifest = ET.parse(bundle / "PackageContents.xml").getroot()
     assert manifest.attrib["NameChs"] == "张裕锋工具集"
     component = manifest.find("./Components/ComponentEntry")
-    assert manifest.attrib["AppVersion"] == "1.3.8.0" and component.attrib["Version"] == "1.3.8"
+    assert manifest.attrib["AppVersion"] == VERSION + ".0" and component.attrib["Version"] == VERSION
     relative = component.attrib["ModuleName"].replace("\\", "/")
     module = (bundle / relative).resolve()
     assert module.is_relative_to((bundle / "Contents").resolve())
@@ -108,7 +113,7 @@ def main():
     (old_root / "Tools/old-tool.lsp").write_bytes(b"old tool")
     (old_root / "Tools/FSNDataBase").write_bytes(b"custom frame database")
     (old_root / "Tools/cad开图自动选字体.txt").write_bytes(b"custom font setting")
-    old_manifest = (ROOT / "Zyf.autoCAD/PackageContents.xml").read_text(encoding="utf-8").replace("1.3.8", "1.3.7")
+    old_manifest = (ROOT / "Zyf.autoCAD/PackageContents.xml").read_text(encoding="utf-8").replace(VERSION, "1.3.7")
     (bundle / "PackageContents.xml").write_text(old_manifest, encoding="utf-8")
     run(["cmd.exe", "/D", "/C", "mklink", "/J", str(plugins / "ZYF.bundle"), str(bundle)])
     original = files(old_root)
@@ -200,7 +205,7 @@ if ($directory -ne $ExpectedTools -or -not [IO.File]::Exists($maa)) { throw "Inc
 
 def files_for_slots(contents):
     """Only the test's newly installed version folders may be added to Contents."""
-    return {name: data for name, data in files(contents).items() if name.startswith("1.3.8-")}
+    return {name: data for name, data in files(contents).items() if name.startswith(VERSION + "-")}
 
 
 if __name__ == "__main__":

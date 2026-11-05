@@ -1,7 +1,7 @@
 """Exercise the real Inno uninstaller inside an isolated workspace directory.
 
-Date: 2026-10-20
-The generated installer has no registry entry and never uses system plugin paths.
+Date: 2026-11-05
+The generated installer uses isolated registry roots and plugin paths.
 """
 
 import argparse
@@ -47,7 +47,10 @@ def make_script(case: Path, cancel: bool = False) -> Path:
     plugins.mkdir()
     (case / "probe.txt").write_text("Uninstall fixture 2026-10-20", encoding="utf-8")
     text = SCRIPT.read_text(encoding="utf-8-sig")
-    text = text.replace("AppId={{D33FF8C5-66B0-4F5C-A4C0-1094E75BE7A5}", "AppId={{" + str(uuid.uuid4()) + "}")
+    fixture_id = str(uuid.uuid4())
+    text = text.replace("AppId={{D33FF8C5-66B0-4F5C-A4C0-1094E75BE7A5}", "AppId={{" + fixture_id + "}")
+    text = text.replace("SetupMutex=ZYFTools-Installer-D33FF8C5-66B0-4F5C-A4C0-1094E75BE7A5",
+                        "SetupMutex=ZYFTools-Test-" + fixture_id)
     text = text.replace("DefaultDirName={autopf}\\ZYFTools", f"DefaultDirName={app}")
     text = text.replace("PrivilegesRequired=admin", "PrivilegesRequired=lowest\nCreateUninstallRegKey=no\nUsePreviousAppDir=no")
     text = text.replace("UninstallLogging=yes", "UninstallLogging=no")
@@ -62,6 +65,8 @@ def make_script(case: Path, cancel: bool = False) -> Path:
                             f'Source: "{case / "probe.txt"}"; '
                             'DestDir: "{app}\\ZYF.bundle\\Contents\\{code:GetInstallSlot}"; Flags: ignoreversion\n\n') + text[end:]
     text = text.replace("ExpandConstant('{commonappdata}\\Autodesk\\ApplicationPlugins')", f"'{plugins}'")
+    registry_root = "Software\\ZYFTools\\Tests\\" + str(uuid.uuid4()) + "\\AutoCAD"
+    text = text.replace("'Software\\Autodesk\\AutoCAD'", f"'{registry_root}'")
     if cancel:
         text = text.replace("  Result := WaitForAutoCadClosed();\nend;",
                             "  Result := WaitForAutoCadClosed();\n  Result := False;\nend;")

@@ -1,5 +1,5 @@
 #define AppName "张裕锋工具集"
-#define AppVersion "1.3.8"
+#define AppVersion "1.3.9"
 #define AppPublisher "张裕锋"
 #define ProjectRoot "G:\rust\CADTools"
 #define BuildOutput ProjectRoot + "\Zyf.autoCAD\bin\Release\net47"
@@ -78,6 +78,120 @@ end;
 function InstalledBundlePath(): string;
 begin
   Result := ExpandConstant('{app}\ZYF.bundle');
+end;
+
+function AutoCadRegistryPath(): string;
+begin
+  Result := 'Software\Autodesk\AutoCAD';
+end;
+
+{ 日期：2026-11-05。登记固定 bundle 根目录，覆盖后续安装的版本子目录。 }
+function NormalizeTrustedPath(Value: String): String;
+begin
+  Result := RemoveQuotes(Trim(Value));
+  StringChangeEx(Result, '/', '\', True);
+  Result := RemoveBackslashUnlessRoot(Result);
+end;
+
+function AppendTrustedBundle(Paths, BundlePath: String): String;
+var
+  Remaining, Entry, RequiredPath: String;
+  SeparatorAt: Integer;
+begin
+  Result := Paths;
+  if (Pos(';', BundlePath) > 0) or (Pos('"', BundlePath) > 0) then
+    RaiseException('安装路径包含无法登记为受信任目录的分号或引号。');
+  RequiredPath := AddBackslash(BundlePath) + '...';
+  Remaining := Paths;
+  while Remaining <> '' do
+  begin
+    SeparatorAt := Pos(';', Remaining);
+    if SeparatorAt = 0 then
+    begin
+      Entry := Remaining;
+      Remaining := '';
+    end
+    else
+    begin
+      Entry := Copy(Remaining, 1, SeparatorAt - 1);
+      Delete(Remaining, 1, SeparatorAt);
+    end;
+    if CompareText(NormalizeTrustedPath(Entry), NormalizeTrustedPath(RequiredPath)) = 0 then
+      Exit;
+  end;
+  if (Result <> '') and (Copy(Result, Length(Result), 1) <> ';') then
+    Result := Result + ';';
+  Result := Result + '"' + RequiredPath + '"';
+end;
+
+procedure RegisterTrustedProfile(RootKey: Integer; ProfileKey: String);
+var
+  VariablesKey, Paths, UpdatedPaths, SavedPaths: String;
+  ValueNames: TArrayOfString;
+  ValueIndex: Integer;
+begin
+  VariablesKey := ProfileKey + '\Variables';
+  if not RegQueryStringValue(RootKey, VariablesKey, 'TRUSTEDPATHS', Paths) then
+  begin
+    { 不覆盖无法读取或非字符串的已有值，也不触碰 SECURELOAD。 }
+    if not RegGetValueNames(RootKey, VariablesKey, ValueNames) then
+    begin
+      Log('Unable to read TRUSTEDPATHS; profile left unchanged: ' + ProfileKey);
+      Exit;
+    end;
+    for ValueIndex := 0 to GetArrayLength(ValueNames) - 1 do
+      if CompareText(ValueNames[ValueIndex], 'TRUSTEDPATHS') = 0 then
+      begin
+        Log('Unsupported TRUSTEDPATHS value; profile left unchanged: ' + ProfileKey);
+        Exit;
+      end;
+    Paths := '';
+  end;
+  UpdatedPaths := AppendTrustedBundle(Paths, StandardBundlePath());
+  UpdatedPaths := AppendTrustedBundle(UpdatedPaths, InstalledBundlePath());
+  if UpdatedPaths = Paths then
+    Exit;
+  if not RegWriteStringValue(RootKey, VariablesKey, 'TRUSTEDPATHS', UpdatedPaths) then
+    Log('Unable to register trusted bundle paths; AutoCAD startup will retry: ' + ProfileKey)
+  else if not RegQueryStringValue(RootKey, VariablesKey, 'TRUSTEDPATHS', SavedPaths) or
+    (SavedPaths <> UpdatedPaths) then
+    Log('Unable to verify trusted bundle paths; AutoCAD startup will retry: ' + ProfileKey)
+  else
+    Log('Registered trusted bundle paths for profile: ' + ProfileKey);
+end;
+
+procedure RegisterAutoCadTrustedPathsAtRoot(RootKey: Integer);
+var
+  Versions, Products, Profiles: TArrayOfString;
+  VersionIndex, ProductIndex, ProfileIndex: Integer;
+  VersionKey, ProfilesKey: String;
+begin
+  if not RegGetSubkeyNames(RootKey, AutoCadRegistryPath(), Versions) then
+    Exit;
+  for VersionIndex := 0 to GetArrayLength(Versions) - 1 do
+  begin
+    VersionKey := AutoCadRegistryPath() + '\' + Versions[VersionIndex];
+    if RegGetSubkeyNames(RootKey, VersionKey, Products) then
+      for ProductIndex := 0 to GetArrayLength(Products) - 1 do
+      begin
+        ProfilesKey := VersionKey + '\' + Products[ProductIndex] + '\Profiles';
+        if RegGetSubkeyNames(RootKey, ProfilesKey, Profiles) then
+          for ProfileIndex := 0 to GetArrayLength(Profiles) - 1 do
+            RegisterTrustedProfile(RootKey, ProfilesKey + '\' + Profiles[ProfileIndex]);
+      end;
+  end;
+end;
+
+procedure RegisterAutoCadTrustedPaths();
+begin
+  { 只更新安装账户已有的配置；实际 CAD 用户和新配置由插件启动时补齐。 }
+  try
+    RegisterAutoCadTrustedPathsAtRoot(HKEY_CURRENT_USER_32);
+    if IsWin64 then
+      RegisterAutoCadTrustedPathsAtRoot(HKEY_CURRENT_USER_64);
+  except
+    Log('Unable to configure AutoCAD trusted locations; startup will retry: ' + GetExceptionMessage());
+  end;
 end;
 
 function RunHiddenCommand(Parameters: string): Boolean;
@@ -321,6 +435,7 @@ begin
         RaiseException('无法安全使用 AutoCAD 标准插件路径。');
       PreservePreviousToolData();
       PublishBundleManifest();
+      RegisterAutoCadTrustedPaths();
     except
       ActivationFailure := GetExceptionMessage();
       Log('Activation failed: ' + ActivationFailure);

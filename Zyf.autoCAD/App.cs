@@ -364,6 +364,7 @@ namespace ZYF.autoCAD
 
         public void Initialize()
         {
+            TrustedPathsService.EnsureCurrentProfile();
             Autodesk.AutoCAD.ApplicationServices.Core.Application.BeginQuit += Application_BeginQuit;//订阅当前应用程序在关闭时的事件
             Reset();
 
@@ -397,6 +398,7 @@ namespace ZYF.autoCAD
         {            
             // 仅执行一次
             Application.Idle -= OnApplicationIdle;
+            TrustedPathsService.EnsureCurrentProfile();
             StartFontAppIfNotRunning();
             await UpdateService.CheckForUpdatesAsync(isManual: false);
         }
