@@ -30,11 +30,13 @@ namespace ZYF.autoCAD.Services
         };
 
         public static UpdateCheckResult CachedResult { get; private set; }
+        // 2026-11-09：暂时关闭主动更新提醒，需要恢复时将此开关设为 true。
+        private static readonly bool AutomaticUpdateReminderEnabled = false;
         private static bool _hasNotifiedThisSession = false;
 
         public static void CheckAndNotifyUpdateOnCommandRun()
         {
-            if (_hasNotifiedThisSession) return;
+            if (!AutomaticUpdateReminderEnabled || _hasNotifiedThisSession) return;
 
             if (CachedResult != null && CachedResult.HasUpdate)
             {
