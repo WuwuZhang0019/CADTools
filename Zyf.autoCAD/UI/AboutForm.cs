@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Reflection;
 using System.Windows.Forms;
 using ZYF.autoCAD.Services;
@@ -26,12 +28,36 @@ namespace ZYF.autoCAD.UI
                 Text = "张裕锋工具集"
             };
 
-            var summary = new Label
+            var summary = new LinkLabel
             {
                 AutoSize = false,
                 Location = new Point(18, 58),
                 Size = new Size(462, 210),
-                Text = BuildSummaryText()
+                LinkArea = new LinkArea(0, 0)
+            };
+
+            UpdateSummary(summary);
+            summary.LinkClicked += (sender, args) =>
+            {
+                try
+                {
+                    string directory = Path.GetDirectoryName(typeof(AboutForm).Assembly.Location);
+                    if (!Directory.Exists(directory))
+                    {
+                        MessageBox.Show(this, "插件所在文件夹不存在。", "打开文件夹", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = directory,
+                        UseShellExecute = true
+                    });
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, $"无法打开插件所在文件夹：{ex.Message}", "打开文件夹", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             };
 
             var checkButton = new Button
@@ -47,7 +73,7 @@ namespace ZYF.autoCAD.UI
                 {
                     Cursor.Current = Cursors.WaitCursor;
                     UpdateCheckResult result = UpdateService.CheckForUpdatesAsync(isManual: true).GetAwaiter().GetResult();
-                    summary.Text = BuildSummaryText();
+                    UpdateSummary(summary);
                     UpdateService.ShowManualResult(result);
                 }
                 finally
@@ -89,6 +115,18 @@ namespace ZYF.autoCAD.UI
             Controls.Add(websiteButton);
             Controls.Add(uninstallButton);
             Controls.Add(closeButton);
+        }
+
+        private static void UpdateSummary(LinkLabel summary)
+        {
+            summary.Text = BuildSummaryText();
+            summary.Links.Clear();
+            string assemblyPath = typeof(AboutForm).Assembly.Location;
+            int start = summary.Text.IndexOf(assemblyPath, StringComparison.Ordinal);
+            if (!string.IsNullOrEmpty(assemblyPath) && start >= 0)
+            {
+                summary.Links.Add(start, assemblyPath.Length);
+            }
         }
 
         private static string BuildSummaryText()
