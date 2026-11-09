@@ -54,7 +54,7 @@ namespace ZYF.autoCAD.UI
             {
                 Location = new Point(68, 48),
                 Size = new Size(388, 40),
-                Text = "检测到新版本可用，您可以在空闲时前往菜单栏的【关于】面板进行检查更新与升级。"
+                Text = "检测到新版本可用，您可以在空闲时前往菜单栏的【关于】面板进行下载更新与升级。"
             };
 
             var buttonPanel = new Panel

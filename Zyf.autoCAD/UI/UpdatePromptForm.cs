@@ -62,7 +62,7 @@ namespace ZYF.autoCAD.UI
             var installButton = new Button
             {
                 Size = new Size(104, 32),
-                Text = manifest.IsExternalDistribution ? "打开下载" : "下载并安装"
+                Text = manifest.IsExternalDistribution ? "打开下载" : "下载更新"
             };
             installButton.Click += (sender, args) =>
             {
@@ -144,6 +144,8 @@ namespace ZYF.autoCAD.UI
                 lines.Add("请下载后自行核对 SHA-256。");
             }
 
+            lines.Add(string.Empty);
+            lines.Add("下载完成并校验通过后将启动安装器。安装完成后可在方便时重启 CAD，新版本将在下次启动时生效。");
             return string.Join("\r\n", lines);
         }
     }

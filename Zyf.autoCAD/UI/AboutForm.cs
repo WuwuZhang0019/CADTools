@@ -38,7 +38,7 @@ namespace ZYF.autoCAD.UI
             {
                 Location = new Point(74, 296),
                 Size = new Size(90, 32),
-                Text = "检查更新"
+                Text = "下载更新"
             };
             checkButton.Click += (sender, args) =>
             {
@@ -96,7 +96,7 @@ namespace ZYF.autoCAD.UI
             string acadVersion = ReadAutoCadVersion();
             Assembly assembly = typeof(AboutForm).Assembly;
 
-            string latestVersionStr = "最新版本：点击【检查更新】获取";
+            string latestVersionStr = "最新版本：点击【下载更新】获取";
             string releaseDateStr = "发布时间：--";
 
             var cached = UpdateService.CachedResult;

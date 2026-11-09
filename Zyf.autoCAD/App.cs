@@ -339,7 +339,7 @@ namespace ZYF.autoCAD
             {
                 if (_CheckUpdate == null)
                 {
-                    _CheckUpdate = new MenuMacro(Parent, "检查更新", "CheckUpdate", "zyf_tag");
+                    _CheckUpdate = new MenuMacro(Parent, "下载更新", "CheckUpdate", "zyf_tag");
                     _CheckUpdate.macro.SmallImage = $@"{_root}\resource\icon\home.ico";
                 }
                 return _CheckUpdate;

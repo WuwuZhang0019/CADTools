@@ -17,7 +17,7 @@ namespace ZYF.autoCAD.Services
     {
         public const string AppId = "zyf-cad-toolkit";
         public const string HomepageUrl = "https://www.nextoken.top/simple/cad-tools";
-        public const string ManifestUrl = "https://www.nextoken.top/downloads/cad-tools/zyf-cad-toolkit.latest.json";
+        public const string ManifestUrl = "https://www.nextoken.top/software-updates/zyf-cad-toolkit/stable/latest.json";
 
         private static readonly HttpClient HttpClient = new HttpClient
         {
@@ -198,7 +198,40 @@ namespace ZYF.autoCAD.Services
                         return;
                     }
 
-                    DownloadAndInstallAsync(result.Manifest).GetAwaiter().GetResult();
+                    using (var progress = new Form
+                    {
+                        Text = "下载更新",
+                        StartPosition = FormStartPosition.CenterScreen,
+                        FormBorderStyle = FormBorderStyle.FixedDialog,
+                        ControlBox = false,
+                        ClientSize = new System.Drawing.Size(400, 100)
+                    })
+                    {
+                        progress.Controls.Add(new Label
+                        {
+                            Text = "正在从服务器下载并校验安装包，请稍候…",
+                            AutoSize = true,
+                            Location = new System.Drawing.Point(18, 18)
+                        });
+                        progress.Controls.Add(new ProgressBar
+                        {
+                            Style = ProgressBarStyle.Marquee,
+                            Location = new System.Drawing.Point(18, 50),
+                            Size = new System.Drawing.Size(364, 22)
+                        });
+                        progress.Shown += async (sender, args) =>
+                        {
+                            try
+                            {
+                                await DownloadAndInstallAsync(result.Manifest);
+                            }
+                            finally
+                            {
+                                progress.Close();
+                            }
+                        };
+                        progress.ShowDialog();
+                    }
                 }
                 else if (form.Result == UpdatePromptResult.SkipVersion)
                 {
@@ -217,7 +250,7 @@ namespace ZYF.autoCAD.Services
 
             try
             {
-                string installerPath = await DownloadInstallerAsync(manifest).ConfigureAwait(false);
+                string installerPath = await DownloadInstallerAsync(manifest);
                 if (!ValidateInstallerHash(installerPath, manifest))
                 {
                     TryDelete(installerPath);
@@ -229,16 +262,7 @@ namespace ZYF.autoCAD.Services
                 settings.LastDownloadPath = installerPath;
                 settings.Save();
 
-                DialogResult startInstall = MessageBox.Show(
-                    "安装包已下载完成。请保存图纸并关闭 AutoCAD，然后开始安装。\n\n是否现在启动安装器？",
-                    "下载更新",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Information);
-
-                if (startInstall == DialogResult.Yes)
-                {
-                    LaunchInstaller(installerPath);
-                }
+                LaunchInstaller(installerPath);
             }
             catch (Exception ex)
             {
@@ -258,7 +282,7 @@ namespace ZYF.autoCAD.Services
 
         private static async Task<string> DownloadInstallerAsync(UpdateManifest manifest)
         {
-            string downloadDirectory = Path.Combine(Path.GetTempPath(), "ZYFTools", "Downloads");
+            string downloadDirectory = Path.Combine(Path.GetTempPath(), "ZYFTools", "Downloads", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(downloadDirectory);
 
             string fileName = GetInstallerFileName(manifest);
@@ -314,7 +338,7 @@ namespace ZYF.autoCAD.Services
                 });
                 Log("installer launch=true");
             }
-            catch (Win32Exception)
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
                 MessageBox.Show("安装已取消。", "下载更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Log("installer launch=false canceled=true");
