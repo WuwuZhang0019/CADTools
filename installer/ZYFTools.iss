@@ -44,9 +44,16 @@ Type: filesandordirs; Name: "{app}\ZYF.bundle"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+type
+  TAttributeTagInfo = record
+    Attributes: LongWord;
+    ReparseTag: LongWord;
+  end;
+
 var
   InstallSlot: String;
   ActivationFailure: String;
+  RemoveOwnedJunction: Boolean;
 
 function GetCurrentProcessId(): LongWord;
   external 'GetCurrentProcessId@kernel32.dll stdcall';
@@ -59,6 +66,18 @@ function RemoveDirectory(Path: string): Boolean;
 
 function MoveFileEx(ExistingFileName, NewFileName: string; Flags: LongWord): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
+
+{ 日期：2026-11-12。只迁移目录联接，不接管普通目录或其他重解析点。 }
+function OpenDirectory(Path: String; Access, Share: LongWord; Security: Integer;
+  Creation, Flags: LongWord; Template: Integer): Integer;
+  external 'CreateFileW@kernel32.dll stdcall';
+function ReadAttributeTag(Handle: Integer; InfoClass: Integer;
+  var Info: TAttributeTagInfo; Size: LongWord): Boolean;
+  external 'GetFileInformationByHandleEx@kernel32.dll stdcall';
+function DirectoryError(): LongWord;
+  external 'GetLastError@kernel32.dll stdcall';
+function CloseDirectory(Handle: Integer): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
 
 function GetInstallSlot(Param: String): String;
 begin
@@ -250,17 +269,76 @@ begin
   end;
 end;
 
-function CreateBundleJunction(): Boolean;
+function IsDirectoryJunction(Path: String): Boolean;
+var
+  Handle: Integer;
+  Info: TAttributeTagInfo;
 begin
+  Result := False;
+  Handle := OpenDirectory(Path, 0, 7, 0, 3, $02000000 or $00200000, 0);
+  if Handle = -1 then
+    Exit;
+  try
+    if ReadAttributeTag(Handle, 9, Info, 8) then
+      Result := ((Info.Attributes and $10) <> 0) and (Info.ReparseTag = $A0000003);
+  finally
+    CloseDirectory(Handle);
+  end;
+end;
+
+function CanMigrateStandardBundle(): Boolean;
+var
+  Manifest: AnsiString;
+  Handle: Integer;
+  Error: LongWord;
+begin
+  Result := False;
+  if not IsDirectoryJunction(StandardBundlePath()) then
+    Exit;
+  { 失效的目录联接只备份入口，不操作原目标。有效目标必须有本产品标识。 }
+  { DirExists 对失效联接也可能返回 True；实际打开目标区分丢失和无权限。 }
+  Handle := OpenDirectory(StandardBundlePath(), 0, 7, 0, 3, $02000000, 0);
+  if Handle = -1 then
+  begin
+    Error := DirectoryError();
+    Result := (Error = 2) or (Error = 3);
+    Exit;
+  end;
+  CloseDirectory(Handle);
+  if LoadStringFromFile(StandardBundlePath() + '\PackageContents.xml', Manifest) then
+    Result := Pos('ProductCode="D33FF8C5-66B0-4F5C-A4C0-1094E75BE7A5"', String(Manifest)) > 0;
+end;
+
+function CreateBundleJunction(): Boolean;
+var
+  BackupPath: String;
+begin
+  Result := False;
+  BackupPath := '';
   if GetFileAttributes(StandardBundlePath()) <> $FFFFFFFF then
   begin
-    Result := StandardBundleIsInstalledBundle();
-    Exit;
+    if StandardBundleIsInstalledBundle() then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if not CanMigrateStandardBundle() then
+      Exit;
+    BackupPath := StandardPluginsPath() + '\ZYF.previous-' + InstallSlot;
+    if GetFileAttributes(BackupPath) <> $FFFFFFFF then
+      RaiseException('旧插件入口备份路径已存在，未切换入口。');
+    { 重命名联接本身；不递归删除，也不移动其指向的旧文件。 }
+    if not MoveFileEx(StandardBundlePath(), BackupPath, $8) then
+      RaiseException('无法备份旧插件入口，旧入口和旧文件已保留。');
+    Log('Previous bundle junction retained at: ' + BackupPath);
   end;
 
   Result :=
     RunHiddenCommand('/C if not exist "' + StandardPluginsPath() + '" mkdir "' + StandardPluginsPath() + '"') and
     RunHiddenCommand('/C mklink /J "' + StandardBundlePath() + '" "' + InstalledBundlePath() + '"');
+  if not Result and (BackupPath <> '') then
+    if not MoveFileEx(BackupPath, StandardBundlePath(), $8) then
+      RaiseException('新入口创建失败，旧入口自动恢复失败。旧文件仍保留，入口备份为：' + BackupPath);
 end;
 
 function InitializeSetup(): Boolean;
@@ -275,9 +353,10 @@ var
   SlotPath: String;
 begin
   Result := '';
-  if (GetFileAttributes(StandardBundlePath()) <> $FFFFFFFF) and not StandardBundleIsInstalledBundle() then
+  if (GetFileAttributes(StandardBundlePath()) <> $FFFFFFFF) and
+    not StandardBundleIsInstalledBundle() and not CanMigrateStandardBundle() then
   begin
-    Result := 'AutoCAD 的标准插件路径已指向其他位置。请使用原来的工具集安装目录，或先处理该路径后重试。';
+    Result := 'AutoCAD 插件入口不是可安全迁移的工具集目录联接。请检查：' + StandardBundlePath() + '。原文件未修改，请联系维护人员处理。';
     Exit;
   end;
   SlotPath := InstalledBundlePath() + '\Contents\' + InstallSlot;
@@ -289,14 +368,18 @@ function PreviousToolDirectory(): String;
 var
   Lines: TArrayOfString;
   I, StartAt, EndAt, Found: Integer;
-  Line, Tail, ModuleName, ModulePath, ContentsPath, ManifestPath: String;
+  Line, Tail, ModuleName, ModulePath, ContentsPath, ManifestPath, BundlePath: String;
 begin
   Result := '';
-  ManifestPath := InstalledBundlePath() + '\PackageContents.xml';
+  BundlePath := InstalledBundlePath();
+  if (GetFileAttributes(StandardBundlePath()) <> $FFFFFFFF) and
+    not StandardBundleIsInstalledBundle() and CanMigrateStandardBundle() then
+    BundlePath := StandardBundlePath();
+  ManifestPath := BundlePath + '\PackageContents.xml';
   if not FileExists(ManifestPath) then
   begin
-    if DirExists(InstalledBundlePath() + '\Contents\Tools') then
-      Result := InstalledBundlePath() + '\Contents\Tools';
+    if DirExists(BundlePath + '\Contents\Tools') then
+      Result := BundlePath + '\Contents\Tools';
     Exit;
   end;
   if not LoadStringsFromFile(ManifestPath, Lines) then
@@ -316,8 +399,8 @@ begin
       if CompareText(ExtractFileName(ModuleName), 'ZYF.AutoCAD.dll') = 0 then
       begin
         Found := Found + 1;
-        ModulePath := ExpandFileName(InstalledBundlePath() + '\' + ModuleName);
-        ContentsPath := AddBackslash(ExpandFileName(InstalledBundlePath() + '\Contents'));
+        ModulePath := ExpandFileName(BundlePath + '\' + ModuleName);
+        ContentsPath := AddBackslash(ExpandFileName(BundlePath + '\Contents'));
         if CompareText(Copy(ModulePath, 1, Length(ContentsPath)), ContentsPath) <> 0 then
           RaiseException('原版本程序集路径不在工具集目录内，旧版设置未被修改。');
         Result := AddBackslash(ExtractFilePath(ModulePath)) + 'Tools';
@@ -405,8 +488,6 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  Attributes: LongWord;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -414,16 +495,14 @@ begin
       Abort;
     if IsProcessRunning('09 CAD开图自动选字体.exe') then
       KillProcess('09 CAD开图自动选字体.exe');
+    { 文件删除前记住归属，删除后再移除联接，兼容从联接启动的卸载程序。 }
+    RemoveOwnedJunction := IsDirectoryJunction(StandardBundlePath()) and
+      StandardBundleIsInstalledBundle();
   end;
-
-  if CurUninstallStep = usPostUninstall then
-  begin
-    { 只移除目录联接本身；不递归删除联接指向的目录或手工部署目录。 }
-    Attributes := GetFileAttributes(StandardBundlePath());
-    if (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0) then
+  if (CurUninstallStep = usPostUninstall) and RemoveOwnedJunction then
+    if IsDirectoryJunction(StandardBundlePath()) then
       if not RemoveDirectory(StandardBundlePath()) then
-        Log('Unable to remove the AutoCAD bundle junction: ' + StandardBundlePath());
-  end;
+        Log('Unable to remove the owned AutoCAD bundle junction: ' + StandardBundlePath());
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -431,10 +510,10 @@ begin
   if CurStep = ssPostInstall then
   begin
     try
-      if not CreateBundleJunction() then
-        RaiseException('无法安全使用 AutoCAD 标准插件路径。');
       PreservePreviousToolData();
       PublishBundleManifest();
+      if not CreateBundleJunction() then
+        RaiseException('无法安全使用 AutoCAD 标准插件路径，旧入口已保留或恢复。');
       RegisterAutoCadTrustedPaths();
     except
       ActivationFailure := GetExceptionMessage();
@@ -451,7 +530,7 @@ begin
   if (CurPageID = wpFinished) and (ActivationFailure <> '') then
   begin
     WizardForm.FinishedHeadingLabel.Caption := '新版本未激活';
-    WizardForm.FinishedLabel.Caption := '新版文件已复制，但加载清单未更新。原有文件已保留，请重试或联系维护人员。';
+    WizardForm.FinishedLabel.Caption := '新版文件已复制，但激活未完成。原有文件已保留，请重试或联系维护人员。';
   end;
 end;
 
