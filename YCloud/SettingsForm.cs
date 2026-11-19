@@ -36,19 +36,20 @@ namespace YCloud
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
-            ClientSize = new Size(464, edit ? 195 : 202);
+            ClientSize = new Size(464, edit ? 195 : 172);
 
             var grid = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
-                RowCount = 2,
+                RowCount = edit ? 2 : 1,
                 Padding = new Padding(8)
             };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 49));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 51));
             grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if (edit)
+                grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(grid);
 
             var outline = AddSection(grid, "云线轮廓", 0);
@@ -97,13 +98,13 @@ namespace YCloud
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Anchor = AnchorStyles.Left,
                     WrapContents = false,
-                    Margin = new Padding(0, 4, 0, 0)
+                    Margin = Padding.Empty
                 };
                 AddModeButton(selector, "矩形云线", CloudMode.Rectangle);
                 AddModeButton(selector, "圆形云线", CloudMode.Circle);
                 AddModeButton(selector, "拾取生成", CloudMode.Pick);
-                grid.Controls.Add(selector, 0, 1);
-                grid.SetColumnSpan(selector, 2);
+                annotation.Controls.Add(selector, 0, 3);
+                annotation.SetColumnSpan(selector, 2);
             }
             else
             {
@@ -157,7 +158,8 @@ namespace YCloud
                 Text = text,
                 TextAlign = ContentAlignment.MiddleCenter,
                 AutoSize = true,
-                Padding = new Padding(6, 0, 6, 0),
+                Padding = new Padding(1, 0, 1, 0),
+                Margin = new Padding(2, 1, 2, 1),
                 Checked = Mode == mode
             };
             button.CheckedChanged += (_, __) =>
