@@ -436,18 +436,25 @@ end;
 procedure PublishBundleManifest();
 var
   Lines: TArrayOfString;
-  I, Replacements: Integer;
+  I, MainReplacements, CloudReplacements: Integer;
   TemporaryPath, ManifestPath: String;
 begin
   ExtractTemporaryFile('PackageContents.xml');
   if not LoadStringsFromFile(ExpandConstant('{tmp}\PackageContents.xml'), Lines) then
     RaiseException('无法读取插件加载清单。');
-  Replacements := 0;
+  MainReplacements := 0;
+  CloudReplacements := 0;
   for I := 0 to GetArrayLength(Lines) - 1 do
-    Replacements := Replacements + StringChangeEx(Lines[I], '.\Contents\ZYF.AutoCAD.dll',
+  begin
+    MainReplacements := MainReplacements + StringChangeEx(Lines[I], '.\Contents\ZYF.AutoCAD.dll',
       '.\Contents\' + InstallSlot + '\ZYF.AutoCAD.dll', True);
-  if Replacements <> 1 then
+    CloudReplacements := CloudReplacements + StringChangeEx(Lines[I], './Contents/YCloud.dll',
+      './Contents/' + InstallSlot + '/YCloud.dll', True);
+  end;
+  if (MainReplacements <> 1) or (CloudReplacements <> 1) then
     RaiseException('插件加载清单中的程序集路径不符合预期。');
+  if not FileExists(InstalledBundlePath() + '\Contents\' + InstallSlot + '\YCloud.dll') then
+    RaiseException('安装目录缺少云线模块 YCloud.dll。请使用完整安装包重试。');
   ManifestPath := InstalledBundlePath() + '\PackageContents.xml';
   TemporaryPath := InstalledBundlePath() + '\PackageContents-' + InstallSlot + '.tmp';
   if FileExists(TemporaryPath) or DirExists(TemporaryPath) then

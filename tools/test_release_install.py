@@ -67,12 +67,16 @@ def fixture(case, compiler, registry_root=None, fail_switch=False):
 def active_slot(bundle):
     manifest = ET.parse(bundle / "PackageContents.xml").getroot()
     assert manifest.attrib["NameChs"] == "张裕锋工具集"
-    component = manifest.find("./Components/ComponentEntry")
-    assert manifest.attrib["AppVersion"] == VERSION + ".0" and component.attrib["Version"] == VERSION
-    relative = component.attrib["ModuleName"].replace("\\", "/")
+    main = manifest.find("./Components/ComponentEntry[@AppName='ZYFtool']")
+    cloud = manifest.find("./Components/ComponentEntry[@AppName='ZYFTools.YCloud']")
+    assert manifest.attrib["AppVersion"] == VERSION + ".0" and main.attrib["Version"] == VERSION
+    relative = main.attrib["ModuleName"].replace("\\", "/")
     module = (bundle / relative).resolve()
     assert module.is_relative_to((bundle / "Contents").resolve())
     assert module.name.lower() == "zyf.autocad.dll" and module.is_file()
+    assert cloud.attrib["Version"] == "0.4.2" and cloud.attrib["LoadOnAutoCADStartup"].lower() == "true"
+    cloud_module = (bundle / cloud.attrib["ModuleName"]).resolve()
+    assert cloud_module == module.with_name("YCloud.dll") and cloud_module.is_file()
     return module.parent
 
 
@@ -117,8 +121,13 @@ def main():
     (old_root / "Tools/old-tool.lsp").write_bytes(b"old tool")
     (old_root / "Tools/FSNDataBase").write_bytes(b"custom frame database")
     (old_root / "Tools/cad开图自动选字体.txt").write_bytes(b"custom font setting")
-    old_manifest = (ROOT / "Zyf.autoCAD/PackageContents.xml").read_text(encoding="utf-8").replace(VERSION, "1.3.7")
-    (bundle / "PackageContents.xml").write_text(old_manifest, encoding="utf-8")
+    old_manifest = ET.parse(ROOT / "Zyf.autoCAD/PackageContents.xml")
+    old_components = old_manifest.find("Components")
+    old_main = old_components.find("ComponentEntry[@AppName='ZYFtool']")
+    old_components.remove(old_components.find("ComponentEntry[@AppName='ZYFTools.YCloud']"))
+    old_manifest.getroot().set("AppVersion", "1.3.7.0")
+    old_main.set("Version", "1.3.7")
+    old_manifest.write(bundle / "PackageContents.xml", encoding="utf-8", xml_declaration=True)
     run(["cmd.exe", "/D", "/C", "mklink", "/J", str(plugins / "ZYF.bundle"), str(bundle)])
     original = files(old_root)
     profile = base / "upgrade/profile/Emergency-Lighting/CADTools/config"

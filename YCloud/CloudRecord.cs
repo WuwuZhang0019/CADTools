@@ -1,0 +1,247 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
+
+namespace YCloud
+{
+    internal sealed class CloudRecord
+    {
+        internal const string Key = "YCLOUD_RECTANGLE_V1";
+        private const string BlockOutlineKey = "YCLOUD_BLOCK_RECTANGLE_V1";
+        private const string BlockPathKey = "YCLOUD_BLOCK_PATH_V1";
+        private const string ParentKey = "YCLOUD_MARK_PARENT_V1";
+        private const string PendingMarkLayerKey = "YCLOUD_MARK_LAYER_V1";
+        internal CloudSettings Settings { get; }
+        internal int[] Corners { get; }
+        internal ObjectId[] MarkParts { get; }
+        internal CloudBoundary Boundary { get; }
+
+        internal CloudRecord(CloudSettings settings, int[] corners, ObjectId[] markParts, CloudBoundary boundary = null)
+        {
+            Settings = settings;
+            Corners = corners;
+            MarkParts = markParts;
+            Boundary = boundary;
+        }
+
+        internal static CloudRecord ReadSelection(Entity selected, Transaction tx, out Polyline outline)
+        {
+            outline = selected as Polyline;
+            if (outline != null)
+                return ReadLooseOutline(outline, tx);
+
+            if (!(selected is BlockReference reference))
+                return null;
+
+            var definition = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
+            if (!definition.IsAnonymous || definition.IsDynamicBlock)
+                return null;
+
+            foreach (ObjectId id in definition)
+            {
+                if (id.IsErased || id.ObjectClass.DxfName != "LWPOLYLINE")
+                    continue;
+                var candidate = (Polyline)tx.GetObject(id, OpenMode.ForRead);
+                CloudRecord record = Read(candidate, tx, BlockPathKey) ?? Read(candidate, tx, BlockOutlineKey);
+                if (record != null)
+                {
+                    outline = candidate;
+                    return record;
+                }
+            }
+            return null;
+        }
+
+        internal static CloudRecord ReadLooseOutline(Polyline outline, Transaction tx) =>
+            Read(outline, tx, BlockOutlineKey) ?? Read(outline, tx);
+
+        internal static CloudRecord Read(DBObject cloud, Transaction tx, string key = Key)
+        {
+            TypedValue[] data = ReadValues(cloud, key, tx);
+            if (data == null || data.Length < 8 ||
+                !(data[0].Value is double minimum) || !(data[1].Value is double maximum) ||
+                !(data[2].Value is double height) || !(data[3].Value is double scale) ||
+                !(data[4].Value is short calligraphy) || !(data[5].Value is short mark) ||
+                !(data[6].Value is string revision) || !(data[7].Value is string style))
+                return null;
+
+            var settings = new CloudSettings
+            {
+                Minimum = minimum,
+                Maximum = maximum,
+                Height = height,
+                DrawingScale = scale,
+                Calligraphy = calligraphy != 0,
+                Mark = mark != 0,
+                Revision = revision,
+                Style = style
+            };
+            if (!settings.IsValid)
+                return null;
+
+            if (key == BlockPathKey)
+                return ReadPath(data, settings);
+            if ((data.Length != 12 && data.Length != 15) || data.Skip(8).Take(4).Any(value => !(value.Value is int)))
+                return null;
+            int[] corners = data.Skip(8).Take(4).Select(value => (int)value.Value).ToArray();
+            return new CloudRecord(settings, corners, PartIds(data, 12));
+        }
+
+        private static CloudRecord ReadPath(TypedValue[] data, CloudSettings settings)
+        {
+            const int header = 17;
+            if (data.Length < header || !(data[8].Value is short mode) ||
+                (mode != (short)CloudMode.Circle && mode != (short)CloudMode.Pick) ||
+                !(data[9].Value is double nx) || !(data[10].Value is double ny) || !(data[11].Value is double nz) ||
+                !(data[12].Value is double elevation) || !(data[13].Value is double radius) ||
+                !(data[14].Value is int pointCount) || !(data[15].Value is int breakCount) || !(data[16].Value is int markCount) ||
+                pointCount < 1 || pointCount > 65536 || breakCount < 0 || breakCount > pointCount ||
+                (markCount != 0 && markCount != 3) || data.Length != header + pointCount * 2 + breakCount + markCount ||
+                !Finite(nx) || !Finite(ny) || !Finite(nz) || !Finite(elevation) || !Finite(radius) || radius < 0)
+                return null;
+
+            var normal = new Vector3d(nx, ny, nz);
+            if (Math.Abs(normal.Length - 1) > 1e-6 ||
+                (radius > 0 ? pointCount != 1 || breakCount != 0 : pointCount < 3 || mode == (short)CloudMode.Circle))
+                return null;
+
+            int offset = header;
+            var points = new Point2d[pointCount];
+            for (int index = 0; index < pointCount; index++)
+            {
+                if (!(data[offset++].Value is double x) || !(data[offset++].Value is double y) || !Finite(x) || !Finite(y))
+                    return null;
+                points[index] = new Point2d(x, y);
+            }
+            var breaks = new int[breakCount];
+            for (int index = 0; index < breakCount; index++)
+            {
+                if (!(data[offset++].Value is int value) || value < 0 || value >= pointCount ||
+                    (index == 0 ? value != 0 : value <= breaks[index - 1]))
+                    return null;
+                breaks[index] = value;
+            }
+            settings.Mode = (CloudMode)mode;
+            var boundary = new CloudBoundary(normal, elevation, points, breaks, radius);
+            return new CloudRecord(settings, Array.Empty<int>(), PartIds(data, offset), boundary);
+        }
+
+        private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+        private static ObjectId[] PartIds(TypedValue[] data, int offset) =>
+            data.Skip(offset).Select(value => value.Value is ObjectId id ? id : ObjectId.Null).ToArray();
+
+        internal void ReadLayers(Polyline cloud, Transaction tx)
+        {
+            Settings.CloudLayer = cloud.Layer;
+            if (MarkParts.Length == 3 && OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) is Line leader)
+            {
+                Settings.MarkLayer = leader.Layer;
+                return;
+            }
+
+            TypedValue[] data = ReadValues(cloud, PendingMarkLayerKey, tx);
+            if (data?.Length == 1 && data[0].Value is string name && !string.IsNullOrWhiteSpace(name))
+                Settings.MarkLayer = name;
+        }
+
+        internal void WriteBlockOutline(Polyline cloud, Transaction tx)
+        {
+            var data = new List<TypedValue>
+            {
+                new TypedValue((int)DxfCode.Real, Settings.Minimum),
+                new TypedValue((int)DxfCode.Real, Settings.Maximum),
+                new TypedValue((int)DxfCode.Real, Settings.Height),
+                new TypedValue((int)DxfCode.Real, Settings.DrawingScale),
+                new TypedValue((int)DxfCode.Int16, (short)(Settings.Calligraphy ? 1 : 0)),
+                new TypedValue((int)DxfCode.Int16, (short)(Settings.Mark ? 1 : 0)),
+                new TypedValue((int)DxfCode.Text, Settings.Revision),
+                new TypedValue((int)DxfCode.Text, Settings.Style)
+            };
+            if (Boundary == null)
+                data.AddRange(Corners.Select(index => new TypedValue((int)DxfCode.Int32, index)));
+            else
+            {
+                data.Add(new TypedValue((int)DxfCode.Int16, (short)Settings.Mode));
+                data.AddRange(new[] { Boundary.Normal.X, Boundary.Normal.Y, Boundary.Normal.Z, Boundary.Elevation, Boundary.Radius }
+                    .Select(value => new TypedValue((int)DxfCode.Real, value)));
+                data.AddRange(new[] { Boundary.Points.Length, Boundary.BreakIndices.Length, MarkParts.Length }
+                    .Select(value => new TypedValue((int)DxfCode.Int32, value)));
+                foreach (Point2d point in Boundary.Points)
+                {
+                    data.Add(new TypedValue((int)DxfCode.Real, point.X));
+                    data.Add(new TypedValue((int)DxfCode.Real, point.Y));
+                }
+                data.AddRange(Boundary.BreakIndices.Select(index => new TypedValue((int)DxfCode.Int32, index)));
+            }
+            data.AddRange(MarkParts.Select(id => new TypedValue((int)DxfCode.SoftPointerId, id)));
+            WriteValues(cloud, Boundary == null ? BlockOutlineKey : BlockPathKey, tx, data.ToArray());
+            // 还没有引线图元时保存预定图层，补放版次时可以恢复。
+            if (MarkParts.Length == 0 && Settings.MarkLayer != CloudSettings.DefaultMarkLayer)
+                WriteValues(cloud, PendingMarkLayerKey, tx, new[] { new TypedValue((int)DxfCode.Text, Settings.MarkLayer) });
+        }
+
+        internal static void PromoteLegacyOutline(Polyline cloud, Transaction tx)
+        {
+            var dictionary = (DBDictionary)tx.GetObject(cloud.ExtensionDictionary, OpenMode.ForRead);
+            if (!dictionary.Contains(Key))
+                return;
+
+            if (dictionary.Contains(BlockOutlineKey))
+                throw new System.InvalidOperationException("同一条云线存在两份关联记录。");
+            dictionary = (DBDictionary)tx.GetObject(cloud.ExtensionDictionary, OpenMode.ForWrite);
+            dictionary.SetName(Key, BlockOutlineKey);
+        }
+
+        internal static void LinkMarkPart(Entity entity, ObjectId cloud, Transaction tx) =>
+            WriteValues(entity, ParentKey, tx, new[] { new TypedValue((int)DxfCode.SoftPointerId, cloud) });
+
+        internal static Entity OwnedPart(ObjectId candidate, DBObject cloud, Transaction tx, OpenMode mode)
+        {
+            if (candidate.IsNull || !candidate.IsValid || candidate.IsErased || candidate.Database != cloud.Database)
+                return null;
+            var entity = tx.GetObject(candidate, OpenMode.ForRead) as Entity;
+            if (entity == null || entity.OwnerId != cloud.OwnerId)
+                return null;
+            TypedValue[] owner = ReadValues(entity, ParentKey, tx);
+            if (owner == null || owner.Length != 1 || !(owner[0].Value is ObjectId id) || id != cloud.ObjectId)
+                return null;
+            return mode == OpenMode.ForRead ? entity : (Entity)tx.GetObject(candidate, mode);
+        }
+
+        private static TypedValue[] ReadValues(DBObject owner, string name, Transaction tx)
+        {
+            if (owner.ExtensionDictionary.IsNull)
+                return null;
+            var dictionary = (DBDictionary)tx.GetObject(owner.ExtensionDictionary, OpenMode.ForRead);
+            if (!dictionary.Contains(name))
+                return null;
+            if (!(tx.GetObject(dictionary.GetAt(name), OpenMode.ForRead) is Xrecord record))
+                return null;
+            using (ResultBuffer data = record.Data)
+                return data?.AsArray();
+        }
+
+        private static void WriteValues(DBObject owner, string name, Transaction tx, TypedValue[] values)
+        {
+            if (owner.ExtensionDictionary.IsNull)
+                owner.CreateExtensionDictionary();
+            var dictionary = (DBDictionary)tx.GetObject(owner.ExtensionDictionary, OpenMode.ForWrite);
+            Xrecord record;
+            if (dictionary.Contains(name))
+            {
+                record = (Xrecord)tx.GetObject(dictionary.GetAt(name), OpenMode.ForWrite);
+            }
+            else
+            {
+                record = new Xrecord { XlateReferences = true };
+                dictionary.SetAt(name, record);
+                tx.AddNewlyCreatedDBObject(record, true);
+            }
+            using (var data = new ResultBuffer(values))
+                record.Data = data;
+        }
+    }
+}

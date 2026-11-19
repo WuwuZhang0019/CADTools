@@ -27,5 +27,10 @@
 				</Command>
 			</Commands>			
 		</ComponentEntry>
+		<ComponentEntry AppName="ZYFTools.YCloud"
+						Version="0.4.2"
+						ModuleName="./Contents/YCloud.dll"
+						AppDescription="升级云线"
+						LoadOnAutoCADStartup="True" />
 	</Components>
 </ApplicationPackage>

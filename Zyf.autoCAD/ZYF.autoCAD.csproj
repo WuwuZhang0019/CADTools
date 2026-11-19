@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <PackageReference Include="AutoCAD.NET" Version="23.1.0" />
+    <ProjectReference Include="..\YCloud\YCloud.csproj" />
   </ItemGroup>
 
   <ItemGroup>

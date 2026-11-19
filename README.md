@@ -1,8 +1,8 @@
 # 张裕锋 AutoCAD 工具集（ZYFTools）
 
-日期：2026-11-05
+日期：2026-11-19
 
-状态：V1.3.9 已部署到网站；远程 AutoCAD 复测待完成
+状态：升级云线已接入源码，原生 AutoCAD 复测待完成
 
 ZYFTools 是一个面向 AutoCAD 的 Windows x64 插件工具集，通过 C#、AutoCAD .NET API、AutoLISP/VLX 和独立字体辅助程序，提供常用绘图、图框、图层及文件处理功能。插件加载后会创建“张裕锋工具集”菜单。
 
@@ -10,11 +10,10 @@ ZYFTools 是一个面向 AutoCAD 的 Windows x64 插件工具集，通过 C#、A
 
 | 组件 | 版本 | 说明 |
 | --- | --- | --- |
-| ZYFTools 插件 | 1.3.9 | 版本号来自项目文件、插件清单和安装器配置 |
+| ZYFTools 插件 | 1.3.10 | 版本号来自项目文件、插件清单和安装器配置 |
 | CAD 开图自动选字体工具 | 1.2.3 | 随插件部署的独立辅助程序 |
 | 应急照明模块 | v0.1.84 完整包 | 工具集适配入口；原生 AutoCAD 验收待完成 |
-
-当前源码版本：ZYFTools V1.3.9，插件程序集、加载清单和安装器配置统一为 1.3.9。本次增加受信任路径自动登记，并纳入一键统一宋体 YJST v0.2.28；已更新网站下载及版本清单，远程原生复测待完成。
+| 升级云线 | YCloud 0.4.2 | 随工具集加载，绘制命令为 `YUI` |
 
 下载与更新记录：[CAD 工具页面](https://www.nextoken.top/simple/cad-tools/)。
 
@@ -227,9 +226,12 @@ ZYFTools 是一个面向 AutoCAD 的 Windows x64 插件工具集，通过 C#、A
 | 13 | 一键统一宋体 | `YJST` | 将当前图纸字体统一为宋体（SimSun） |
 | 14 | 缺失字体替换 | `ZZZ` | 六按钮版，修复缺失引用或批量修改当前图纸文字样式 |
 | 15 | 应急照明 | `EmergencyLighting` / `ELSTAT` | 首次在当前图纸点击菜单或输入 `EmergencyLighting`，加载后可直接使用全部原命令 |
-| 16 | 关于与更新 | `AboutZYFTools` | 查看版本并手动检查更新；也可直接运行 `CheckUpdate` |
+| 15 | 升级云线 | `YUI` / `YCLOUDEDIT` | 在应急照明下一行。`YUI` 打开绘制面板，双击云线或运行 `YCLOUDEDIT` 编辑 |
+| 17 | 关于与更新 | `AboutZYFTools` | 查看版本并手动检查更新；也可直接运行 `CheckUpdate` |
 
 应急照明设备库使用 `ELDEVLIB`，系统图及回路追加使用 `CCKK`、`CCKK1`、`CCKK2`，其余命令及数据保存位置见 [模块接入说明](doc/应急照明模块接入说明.md)。每张新图纸首次使用时通过“应急照明”入口初始化；重复点击已就绪模块不会重新加载。
+
+升级云线支持矩形、圆形和拾取闭合对象生成云线。`YCloud/` 纳入了独立 CAD 云线仓库 `f169d8b` 的运行源码，随解决方案编译成 `YCloud.dll`。工具集与云线 DLL 安装在同一版本目录，由插件清单在 AutoCAD 启动时加载。
 
 ## 运行环境
 
@@ -340,6 +342,7 @@ CADTools/
 │   ├── Tools/                 # LISP、VLX、字体辅助程序和应急照明完整包与适配入口
 │   └── PackageContents.xml    # AutoCAD ApplicationPlugins 清单
 ├── installer/                 # Inno Setup 安装脚本
+├── YCloud/                     # 升级云线模块源码
 ├── dist/                      # 已生成的安装包
 ├── doc/                       # 更新日志和设计、发布文档
 ├── test/                      # 手工测试用 LISP

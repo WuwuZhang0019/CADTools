@@ -1,0 +1,211 @@
+using System;
+using System.Linq;
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
+using CadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
+
+namespace YCloud
+{
+    internal sealed class CloudGripOverrule : GripOverrule
+    {
+        internal const string EditCommandName = "YCLOUDGRIP";
+        private static GripEditRequest pending;
+
+        public override void GetGripPoints(Entity entity, GripDataCollection grips, double viewUnitSize,
+            int gripSize, Vector3d viewDirection, GetGripPointsFlags flags)
+        {
+            CloudGripShape shape = null;
+            if (entity is BlockReference reference && !reference.ObjectId.IsNull)
+            {
+                try
+                {
+                    using (var tx = reference.Database.TransactionManager.StartOpenCloseTransaction())
+                        shape = CloudGripShape.Read(reference, tx, out _);
+                }
+                catch (Autodesk.AutoCAD.Runtime.Exception)
+                {
+                    // 例如块正在被重定义，此时交回 CAD 的默认夹点。
+                }
+            }
+
+            if (shape == null)
+            {
+                base.GetGripPoints(entity, grips, viewUnitSize, gripSize, viewDirection, flags);
+                return;
+            }
+
+            // 在块参照上生成整组夹点，跳过块内图元的默认顶点夹点。
+            bool pointsOnly = (flags & GetGripPointsFlags.GripPointsOnly) != 0;
+            for (int index = 0; index < RectangleGripFrame.RectangleGripCount; index++)
+                grips.Add(new CloudGripPoint(index, shape.WorldGrip(index), pointsOnly));
+            if (shape.RevisionAnchor.HasValue)
+                grips.Add(new CloudGripPoint(RectangleGripFrame.RevisionGrip, shape.WorldGrip(RectangleGripFrame.RevisionGrip), pointsOnly));
+        }
+
+        internal static GripEditRequest TakeRequest(Document document)
+        {
+            GripEditRequest request = pending;
+            pending = null;
+            return request?.Document == document ? request : null;
+        }
+
+        private sealed class CloudGripPoint : GripData
+        {
+            private readonly int index;
+
+            internal CloudGripPoint(int index, Point3d point, bool pointsOnly)
+            {
+                this.index = index;
+                GripPoint = point;
+                TriggerGrip = !pointsOnly;
+            }
+
+            public override ReturnValue OnHotGrip(ObjectId entityId, Context contextFlags)
+            {
+                var document = CadApp.DocumentManager.MdiActiveDocument;
+                if (document == null || entityId.IsNull || !entityId.IsValid || entityId.IsErased ||
+                    entityId.Database != document.Database)
+                    return ReturnValue.Failure;
+
+                try
+                {
+                    // 夹点回调期间不写数据库，也不嵌套启动点选。
+                    pending = new GripEditRequest(document, entityId, index);
+                    document.SendStringToExecute(EditCommandName + " ", false, false, false);
+                    return ReturnValue.GripHotToWarm;
+                }
+                catch (Autodesk.AutoCAD.Runtime.Exception)
+                {
+                    pending = null;
+                    return ReturnValue.Failure;
+                }
+            }
+        }
+    }
+
+    internal sealed class GripEditRequest
+    {
+        internal Document Document { get; }
+        internal ObjectId Reference { get; }
+        internal int Index { get; }
+
+        internal GripEditRequest(Document document, ObjectId reference, int index)
+        {
+            Document = document;
+            Reference = reference;
+            Index = index;
+        }
+    }
+
+    internal sealed class CloudGripShape
+    {
+        internal CloudRecord Record { get; }
+        internal RectangleGripFrame Frame { get; }
+        internal Matrix3d BlockToWorld { get; }
+        internal Point3d? RevisionAnchor { get; }
+        private readonly Matrix3d planeToBlock;
+        private readonly Matrix3d blockToPlane;
+        private readonly double elevation;
+
+        private CloudGripShape(CloudRecord record, RectangleGripFrame frame, BlockReference reference,
+            Polyline outline, Point3d? anchor)
+        {
+            Record = record;
+            Frame = frame;
+            BlockToWorld = reference.BlockTransform;
+            planeToBlock = Matrix3d.PlaneToWorld(outline.Normal);
+            blockToPlane = planeToBlock.Inverse();
+            elevation = outline.Elevation;
+            RevisionAnchor = anchor;
+        }
+
+        internal static CloudGripShape Read(BlockReference reference, Transaction tx, out Polyline outline)
+        {
+            CloudRecord record = CloudRecord.ReadSelection(reference, tx, out outline);
+            int vertexCount = outline?.NumberOfVertices ?? 0;
+            if (record == null || vertexCount < 3 || !outline.Closed)
+                return null;
+
+            if (record.Boundary == null &&
+                (record.Corners.Length != 4 || record.Corners.Any(index => index < 0 || index >= vertexCount)))
+                return null;
+            Point2d[] frameCorners = record.Boundary == null
+                ? record.Corners.Select(outline.GetPoint2dAt).ToArray()
+                : OutlineBounds(outline);
+            if (!RectangleGripFrame.TryCreate(frameCorners, out var frame))
+                return null;
+
+            Point3d? anchor = null;
+            if (record.MarkParts.Length == 3)
+            {
+                if (!(CloudRecord.OwnedPart(record.MarkParts[0], outline, tx, OpenMode.ForRead) is Line) ||
+                    !(CloudRecord.OwnedPart(record.MarkParts[1], outline, tx, OpenMode.ForRead) is Polyline triangle) ||
+                    triangle.NumberOfVertices < 3 ||
+                    !(CloudRecord.OwnedPart(record.MarkParts[2], outline, tx, OpenMode.ForRead) is DBText))
+                    return null;
+
+                anchor = RevisionMark.GetAnchor(triangle);
+            }
+            return new CloudGripShape(record, frame, reference, outline, anchor);
+        }
+
+        private static Point2d[] OutlineBounds(Polyline outline)
+        {
+            Point2d first = outline.GetPoint2dAt(0);
+            double minX = first.X;
+            double maxX = first.X;
+            double minY = first.Y;
+            double maxY = first.Y;
+            for (int index = 1; index < outline.NumberOfVertices; index++)
+            {
+                Point2d point = outline.GetPoint2dAt(index);
+                minX = Math.Min(minX, point.X);
+                maxX = Math.Max(maxX, point.X);
+                minY = Math.Min(minY, point.Y);
+                maxY = Math.Max(maxY, point.Y);
+            }
+            return new[]
+            {
+                new Point2d(minX, minY), new Point2d(maxX, minY),
+                new Point2d(maxX, maxY), new Point2d(minX, maxY)
+            };
+        }
+
+        internal Point3d WorldGrip(int index)
+        {
+            Point3d blockPoint = index == RectangleGripFrame.RevisionGrip ? RevisionAnchor.Value : InBlock(Frame.GripPoint(index));
+            return blockPoint.TransformBy(BlockToWorld);
+        }
+
+        internal Point2d InOutlinePlane(Point3d blockPoint)
+        {
+            Point3d planePoint = blockPoint.TransformBy(blockToPlane);
+            return new Point2d(planePoint.X, planePoint.Y);
+        }
+
+        internal Point3d MoveRevision(Point3d blockPoint) => InBlock(InOutlinePlane(blockPoint));
+
+        internal CloudBoundary ResizeBoundary(int index, Point2d target)
+        {
+            CloudBoundary boundary = Record.Boundary;
+            bool isCircle = boundary.Radius > 0;
+            Point2d center = isCircle ? boundary.Points[0] : Frame.GripPoint(RectangleGripFrame.CenterGrip);
+            double gripDistance = Frame.GripPoint(index).GetDistanceTo(center);
+            double targetDistance = target.GetDistanceTo(center);
+            if (!(gripDistance > 0 && targetDistance > 1e-8) || double.IsInfinity(targetDistance))
+                return null;
+
+            double factor = targetDistance / gripDistance;
+            if (isCircle)
+                return new CloudBoundary(boundary.Normal, boundary.Elevation, boundary.Points,
+                    boundary.BreakIndices, boundary.Radius * factor);
+
+            Point2d[] points = boundary.Points.Select(point => center + (point - center) * factor).ToArray();
+            return new CloudBoundary(boundary.Normal, boundary.Elevation, points, boundary.BreakIndices);
+        }
+
+        private Point3d InBlock(Point2d planePoint) =>
+            new Point3d(planePoint.X, planePoint.Y, elevation).TransformBy(planeToBlock);
+    }
+}
