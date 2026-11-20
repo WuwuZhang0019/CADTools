@@ -20,7 +20,7 @@ namespace ZYF.autoCAD
 {
     public class App : IExtensionApplication
     {
-        private const string UpgradeCloudMenuName = "15 升级云线";
+        private const string UpgradeCloudMenuName = "15 升级云线(YUI)";
         private readonly string _menuGroup = "ZYFTools";
         private readonly string _path;
         private readonly string _root;
