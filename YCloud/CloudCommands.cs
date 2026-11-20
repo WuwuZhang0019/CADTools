@@ -675,25 +675,33 @@ namespace YCloud
             return null;
         }
 
-        private static ObjectId FindLayer(Transaction tx, LayerTable table, string name, bool plot)
+        private static LayerTableRecord FindLayer(Transaction tx, LayerTable table, string name, bool plot)
         {
             if (!table.Has(name))
-                return ObjectId.Null;
+                return null;
 
             var existing = (LayerTableRecord)tx.GetObject(table[name], OpenMode.ForRead);
-            if (existing.IsPlottable != plot)
-                throw new InvalidOperationException($"图层「{name}」已存在，所选用途需要{(plot ? "可打印" : "不打印")}图层。请换用符合用途的图层名。");
+            if (plot && !existing.IsPlottable)
+                throw new InvalidOperationException($"图层「{name}」已存在，所选用途需要可打印图层。请换用符合用途的图层名。");
             if (existing.IsDependent || existing.IsLocked || existing.IsOff || existing.IsFrozen)
                 throw new InvalidOperationException($"图层「{name}」当前不可用，请检查外部参照、可见和锁定设置。");
-            return existing.ObjectId;
+            return existing;
         }
 
         private static ObjectId RequireLayer(Database database, Transaction tx, string name, bool plot)
         {
             var table = (LayerTable)tx.GetObject(database.LayerTableId, OpenMode.ForRead);
-            ObjectId existing = FindLayer(tx, table, name, plot);
-            if (!existing.IsNull)
-                return existing;
+            LayerTableRecord existing = FindLayer(tx, table, name, plot);
+            if (existing != null)
+            {
+                if (!plot && existing.IsPlottable)
+                {
+                    if (!existing.IsWriteEnabled)
+                        existing.UpgradeOpen();
+                    existing.IsPlottable = false;
+                }
+                return existing.ObjectId;
+            }
             if (!table.IsWriteEnabled)
                 table.UpgradeOpen();
             using (var layer = new LayerTableRecord
