@@ -6,6 +6,7 @@ using System.IO;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -209,23 +210,50 @@ namespace ZYF.autoCAD.Services
                         ClientSize = new System.Drawing.Size(400, 100)
                     })
                     {
-                        progress.Controls.Add(new Label
+                        var status = new Label
                         {
-                            Text = "正在从服务器下载并校验安装包，请稍候…",
+                            Text = "正在连接下载服务器…",
                             AutoSize = true,
                             Location = new System.Drawing.Point(18, 18)
-                        });
-                        progress.Controls.Add(new ProgressBar
+                        };
+                        var bar = new ProgressBar
                         {
-                            Style = ProgressBarStyle.Marquee,
+                            Style = ProgressBarStyle.Continuous,
                             Location = new System.Drawing.Point(18, 50),
                             Size = new System.Drawing.Size(364, 22)
-                        });
+                        };
+                        progress.Controls.Add(status);
+                        progress.Controls.Add(bar);
                         progress.Shown += async (sender, args) =>
                         {
                             try
                             {
-                                await DownloadAndInstallAsync(result.Manifest);
+                                var downloadProgress = new Progress<Tuple<long, long?>>(update =>
+                                {
+                                    if (progress.IsDisposed || bar.Value == 100) return;
+
+                                    long received = update.Item1;
+                                    long? total = update.Item2;
+                                    double receivedMiB = received / 1048576d;
+                                    if (total > 0)
+                                    {
+                                        int percent = (int)Math.Min(99, received * 100d / total.Value);
+                                        bar.Value = percent;
+                                        status.Text = $"正在下载 {percent}%（{receivedMiB:F1} / {total.Value / 1048576d:F1} MiB）";
+                                    }
+                                    else
+                                    {
+                                        bar.Style = ProgressBarStyle.Marquee;
+                                        status.Text = $"已下载 {receivedMiB:F1} MiB（服务器未提供总大小）";
+                                    }
+                                });
+                                await DownloadAndInstallAsync(result.Manifest, downloadProgress, () =>
+                                {
+                                    bar.Style = ProgressBarStyle.Continuous;
+                                    bar.Value = 100;
+                                    status.Text = "下载完成，正在校验安装包…";
+                                    progress.Update();
+                                });
                             }
                             finally
                             {
@@ -242,7 +270,8 @@ namespace ZYF.autoCAD.Services
             }
         }
 
-        private static async Task DownloadAndInstallAsync(UpdateManifest manifest)
+        private static async Task DownloadAndInstallAsync(UpdateManifest manifest,
+            IProgress<Tuple<long, long?>> progress, Action showVerifying)
         {
             if (manifest == null || string.IsNullOrWhiteSpace(manifest.DownloadUrl))
             {
@@ -252,7 +281,8 @@ namespace ZYF.autoCAD.Services
 
             try
             {
-                string installerPath = await DownloadInstallerAsync(manifest);
+                string installerPath = await DownloadInstallerAsync(manifest, progress);
+                showVerifying();
                 if (!ValidateInstallerHash(installerPath, manifest))
                 {
                     TryDelete(installerPath);
@@ -282,7 +312,8 @@ namespace ZYF.autoCAD.Services
             }
         }
 
-        private static async Task<string> DownloadInstallerAsync(UpdateManifest manifest)
+        private static async Task<string> DownloadInstallerAsync(UpdateManifest manifest,
+            IProgress<Tuple<long, long?>> progress)
         {
             string downloadDirectory = Path.Combine(Path.GetTempPath(), "ZYFTools", "Downloads", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(downloadDirectory);
@@ -291,20 +322,50 @@ namespace ZYF.autoCAD.Services
             string installerPath = Path.Combine(downloadDirectory, fileName);
             string partialPath = installerPath + ".partial";
 
-            TryDelete(partialPath);
-
-            using (HttpResponseMessage response = await DownloadHttpClient.GetAsync(manifest.DownloadUrl).ConfigureAwait(false))
+            try
             {
-                response.EnsureSuccessStatusCode();
-                using (Stream source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                using (var target = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                using (var timeout = new CancellationTokenSource(DownloadHttpClient.Timeout))
+                using (HttpResponseMessage response = await DownloadHttpClient.GetAsync(manifest.DownloadUrl,
+                    HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false))
                 {
-                    await source.CopyToAsync(target).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    long? total = response.Content.Headers.ContentLength;
+                    progress.Report(Tuple.Create(0L, total));
+
+                    using (timeout.Token.Register(response.Dispose))
+                    using (Stream source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var target = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    {
+                        var buffer = new byte[81920];
+                        long received = 0;
+                        var sinceReport = Stopwatch.StartNew();
+                        int count;
+                        while ((count = await source.ReadAsync(buffer, 0, buffer.Length, timeout.Token).ConfigureAwait(false)) > 0)
+                        {
+                            await target.WriteAsync(buffer, 0, count, timeout.Token).ConfigureAwait(false);
+                            received += count;
+                            if (sinceReport.ElapsedMilliseconds >= 100)
+                            {
+                                progress.Report(Tuple.Create(received, total));
+                                sinceReport.Restart();
+                            }
+                        }
+
+                        timeout.Token.ThrowIfCancellationRequested();
+                        if (total.HasValue && received != total.Value)
+                        {
+                            throw new IOException("安装包下载大小与服务器声明的大小不一致。");
+                        }
+                    }
                 }
+
+                File.Move(partialPath, installerPath);
+            }
+            finally
+            {
+                TryDelete(partialPath);
             }
 
-            TryDelete(installerPath);
-            File.Move(partialPath, installerPath);
             Log($"download path={installerPath} success=true");
             return installerPath;
         }
