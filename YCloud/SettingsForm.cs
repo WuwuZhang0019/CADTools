@@ -29,21 +29,21 @@ namespace YCloud
             originalMaximum = settings.Maximum;
             Mode = settings.Mode;
             string version = typeof(SettingsForm).Assembly.GetName().Version.ToString(3);
-            Text = edit ? $"编辑修订云线 {version}" : $"修订云线 {version}";
+            Text = edit ? $"编辑修订云线 {version}" : string.Empty;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = SystemFonts.MessageBoxFont;
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
-            ClientSize = new Size(464, edit ? 195 : 172);
+            ClientSize = new Size(464, edit ? 195 : 164);
 
             var grid = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
                 RowCount = edit ? 2 : 1,
-                Padding = new Padding(8)
+                Padding = new Padding(8, edit ? 8 : 0, 8, 8)
             };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 49));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 51));
