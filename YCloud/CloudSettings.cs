@@ -16,7 +16,7 @@ namespace YCloud
         internal const int LayerNameLimit = 255;
         internal const string ReferenceLayer = "DIM_MODI-YCLOUD";
         internal const string DefaultCloudLayer = "DIM_MODI-P";
-        internal const string DefaultMarkLayer = "DIM_MODI";
+        internal const string DefaultMarkLayer = "DIM_MODI-Y";
         internal double Minimum = 5;
         internal double Maximum = 15;
         internal double Height = 5;
@@ -83,7 +83,8 @@ namespace YCloud
                     if (string.Equals(result.CloudLayer, "YCLOUD-PRINT", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(result.MarkLayer, DefaultCloudLayer, StringComparison.OrdinalIgnoreCase))
                         result.CloudLayer = DefaultCloudLayer;
-                    if (string.Equals(result.MarkLayer, "YCLOUD-NOPLOT", StringComparison.OrdinalIgnoreCase) &&
+                    if ((string.Equals(result.MarkLayer, "YCLOUD-NOPLOT", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(result.MarkLayer, "DIM_MODI", StringComparison.OrdinalIgnoreCase)) &&
                         !string.Equals(result.CloudLayer, DefaultMarkLayer, StringComparison.OrdinalIgnoreCase))
                         result.MarkLayer = DefaultMarkLayer;
                     return result.IsValid ? result : new CloudSettings();
