@@ -107,10 +107,7 @@ namespace YCloud
 
     internal sealed class RevisionMark : IDisposable
     {
-        internal readonly Line Leader = new Line();
-        internal readonly Polyline Outline = new Polyline(3);
-        internal readonly DBText Text = new DBText();
-        internal Entity[] Entities => new Entity[] { Leader, Outline, Text };
+        internal Entity[] Entities { get; }
 
         internal RevisionMark(Database database, Polyline cloud, int[] corners, Point3d point,
             CloudSettings settings, ObjectId style)
@@ -120,39 +117,70 @@ namespace YCloud
             Point3d cursor = point.TransformBy(toPlane);
             var center = new Point3d(cursor.X, cursor.Y, cloud.Elevation);
             double height = settings.Height * settings.DrawingScale;
-            double halfWidth = height * Math.Max(1.1, 0.46 * settings.Revision.Length + 0.5);
-            double triangleHeight = 2.2 * height;
-            double bottom = center.Y - triangleHeight / 3;
-            var apex = new Point3d(center.X, bottom + triangleHeight, center.Z);
+            var leader = new Line();
+            var frame = new Polyline(4);
+            var text = new MText();
+            Entities = new Entity[] { leader, frame, text };
+            try
+            {
+                foreach (Entity entity in Entities)
+                    entity.SetDatabaseDefaults(database);
 
-            foreach (Entity entity in Entities)
-                entity.SetDatabaseDefaults(database);
+                text.TextStyleId = style;
+                text.TextHeight = height;
+                text.Width = 0; // 保留用户指定的分行，不按列宽自动折行。
+                text.Attachment = AttachmentPoint.MiddleCenter;
+                text.Location = center;
+                string contents = EscapeText(settings.Revision);
+                if (!string.IsNullOrWhiteSpace(settings.RevisionSecondLine))
+                    contents += @"\P" + EscapeText(settings.RevisionSecondLine);
+                text.Contents = contents;
 
-            Leader.EndPoint = apex.TransformBy(toWorld);
-            Leader.StartPoint = corners.Length == 0
-                ? NearestVertex(cloud, cloud.NumberOfVertices, null, Leader.EndPoint)
-                : NearestVertex(cloud, corners.Length, corners, center.TransformBy(toWorld));
-            Outline.AddVertexAt(0, new Point2d(center.X - halfWidth, bottom), 0, 0, 0);
-            Outline.AddVertexAt(1, new Point2d(center.X + halfWidth, bottom), 0, 0, 0);
-            Outline.AddVertexAt(2, new Point2d(apex.X, apex.Y), 0, 0, 0);
-            Outline.Closed = true;
-            Outline.Elevation = center.Z;
-            Outline.TransformBy(toWorld);
+                double halfWidth = Math.Max(height, text.ActualWidth) / 2 + 0.35 * height;
+                double halfHeight = Math.Max(height, text.ActualHeight) / 2 + 0.25 * height;
+                var halfSize = new Vector3d(halfWidth, halfHeight, 0);
+                Point2d[] vertices = CloudGeometry.RectangularCorners(center - halfSize, center + halfSize);
+                for (int index = 0; index < vertices.Length; index++)
+                    frame.AddVertexAt(index, vertices[index], 0, 0, 0);
+                frame.Closed = true;
+                frame.Elevation = center.Z;
+                frame.TransformBy(toWorld);
+                text.TransformBy(toWorld);
 
-            Text.TextString = settings.Revision;
-            Text.TextStyleId = style;
-            Text.Height = height;
-            Text.Position = new Point3d(center.X, bottom + 0.18 * height, center.Z);
-            Text.Justify = AttachmentPoint.BaseCenter;
-            Text.AlignmentPoint = Text.Position;
-            Text.TransformBy(toWorld);
-            Text.AdjustAlignment(database);
+                Point3d worldCenter = center.TransformBy(toWorld);
+                Point3d start = corners.Length == 0
+                    ? NearestVertex(cloud, cloud.NumberOfVertices, null, worldCenter)
+                    : NearestVertex(cloud, corners.Length, corners, worldCenter);
+                leader.EndPoint = FrameEdgeToward(center, start.TransformBy(toPlane), halfWidth, halfHeight).TransformBy(toWorld);
+                leader.StartPoint = start;
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
-        internal static Point3d GetAnchor(Polyline outline)
+        private static string EscapeText(string line) =>
+            line.Replace(@"\", @"\\").Replace("{", @"\{").Replace("}", @"\}");
+
+        private static Point3d FrameEdgeToward(Point3d center, Point3d start, double halfWidth, double halfHeight)
         {
-            Point3d first = outline.GetPoint3dAt(0);
-            return first + ((outline.GetPoint3dAt(1) - first) + (outline.GetPoint3dAt(2) - first)) / 3;
+            Vector3d direction = start - center;
+            double ratio = Math.Max(Math.Abs(direction.X) / halfWidth, Math.Abs(direction.Y) / halfHeight);
+            if (ratio == 0)
+                return new Point3d(center.X, center.Y + halfHeight, center.Z);
+            return new Point3d(center.X + direction.X / ratio, center.Y + direction.Y / ratio, center.Z);
+        }
+
+        internal static Point3d GetAnchor(Polyline frame)
+        {
+            Point3d first = frame.GetPoint3dAt(0);
+            Vector3d diagonal = frame.GetPoint3dAt(2) - first;
+            if (frame.NumberOfVertices == 4)
+                return first + diagonal / 2;
+            // 旧三角标记的拖动点是重心。
+            return first + ((frame.GetPoint3dAt(1) - first) + diagonal) / 3;
         }
 
         private static Point3d NearestVertex(Polyline cloud, int count, int[] indices, Point3d target)
@@ -174,9 +202,8 @@ namespace YCloud
 
         public void Dispose()
         {
-            Leader.Dispose();
-            Outline.Dispose();
-            Text.Dispose();
+            foreach (Entity entity in Entities)
+                entity.Dispose();
         }
     }
 }

@@ -14,6 +14,7 @@ namespace YCloud
         private const double AutomaticArcLength = 100;
         internal const double Limit = 100000;
         internal const int LayerNameLimit = 255;
+        internal const int RevisionLineLimit = 64;
         internal const string ReferenceLayer = "DIM_MODI-YCLOUD";
         internal const string DefaultCloudLayer = "DIM_MODI-P";
         internal const string DefaultMarkLayer = "DIM_MODI-Y";
@@ -25,6 +26,7 @@ namespace YCloud
         internal bool Calligraphy;
         internal bool Mark = true;
         internal string Revision = "1";
+        internal string RevisionSecondLine = string.Empty;
         internal string Style = "_TCH_LABEL";
         internal string CloudLayer = DefaultCloudLayer;
         internal string MarkLayer = DefaultMarkLayer;
@@ -35,7 +37,8 @@ namespace YCloud
         {
             if (!InRange(Minimum) || !InRange(Maximum) || Minimum > Maximum || !InRange(Height) ||
                 !InRange(DrawingScale) || (Mark && string.IsNullOrWhiteSpace(Revision)) ||
-                (Revision?.Length ?? 0) > 64 || string.IsNullOrWhiteSpace(Style))
+                (Revision?.Length ?? 0) > RevisionLineLimit || (RevisionSecondLine?.Length ?? 0) > RevisionLineLimit ||
+                string.IsNullOrWhiteSpace(Style))
                 return "请检查出图比例、字高和版次。";
             if (string.IsNullOrWhiteSpace(CloudLayer) || string.IsNullOrWhiteSpace(MarkLayer) ||
                 CloudLayer.Length > LayerNameLimit || MarkLayer.Length > LayerNameLimit)
@@ -63,7 +66,7 @@ namespace YCloud
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
                 {
-                    if (!(key?.GetValue(RegistryValue) is string[] data) || (data.Length != 8 && data.Length != 9 && data.Length != 11))
+                    if (!(key?.GetValue(RegistryValue) is string[] data) || data.Length is not (8 or 9 or 11 or 12))
                         return new CloudSettings();
                     var result = new CloudSettings
                     {
@@ -77,8 +80,9 @@ namespace YCloud
                         Style = data[7],
                         Mode = data.Length >= 9 && Enum.TryParse(data[8], out CloudMode mode) && Enum.IsDefined(typeof(CloudMode), mode)
                             ? mode : CloudMode.Rectangle,
-                        CloudLayer = data.Length == 11 ? data[9] : DefaultCloudLayer,
-                        MarkLayer = data.Length == 11 ? data[10] : DefaultMarkLayer
+                        CloudLayer = data.Length >= 11 ? data[9] : DefaultCloudLayer,
+                        MarkLayer = data.Length >= 11 ? data[10] : DefaultMarkLayer,
+                        RevisionSecondLine = data.Length == 12 ? data[11] : string.Empty
                     };
                     if (string.Equals(result.CloudLayer, "YCLOUD-PRINT", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(result.MarkLayer, DefaultCloudLayer, StringComparison.OrdinalIgnoreCase))
@@ -105,6 +109,8 @@ namespace YCloud
                 Format(Minimum), Format(Maximum), Format(Height), Format(DrawingScale),
                 Calligraphy ? "1" : "0", Mark ? "1" : "0", Revision, Style, Mode.ToString(), CloudLayer, MarkLayer
             };
+            if (!string.IsNullOrEmpty(RevisionSecondLine))
+                data = data.Concat(new[] { RevisionSecondLine }).ToArray();
             using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
             {
                 if (key.GetValue(RegistryValue) is string[] previous && data.SequenceEqual(previous))

@@ -10,7 +10,8 @@ namespace YCloud
         private readonly NumericUpDown scale = Number(0, 1m);
         private readonly RadioButton calligraphy = ModeOption("手绘");
         private readonly CheckBox mark = new CheckBox { Text = "修改版次", AutoSize = true, Margin = new Padding(3, 1, 3, 1) };
-        private readonly TextBox revision = new TextBox { MaxLength = 64 };
+        private readonly TextBox revision = new TextBox { MaxLength = CloudSettings.RevisionLineLimit, AccessibleName = "版次" };
+        private readonly TextBox revisionSecondLine = new TextBox { MaxLength = CloudSettings.RevisionLineLimit, AccessibleName = "版次第二行" };
         private readonly ComboBox style = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         private readonly TextBox cloudLayer = new TextBox { MaxLength = CloudSettings.LayerNameLimit, AccessibleName = "云线图层" };
         private readonly TextBox markLayer = new TextBox { MaxLength = CloudSettings.LayerNameLimit, AccessibleName = "引线图层" };
@@ -36,7 +37,7 @@ namespace YCloud
             FormBorderStyle = FormBorderStyle.FixedToolWindow;
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
-            ClientSize = new Size(464, edit ? 195 : 164);
+            ClientSize = new Size(464, edit ? 195 : 186);
 
             var grid = new TableLayoutPanel
             {
@@ -52,7 +53,7 @@ namespace YCloud
                 grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(grid);
 
-            var outline = AddSection(grid, "云线轮廓", 0);
+            var outline = AddSection(grid, "云线轮廓", 0, 4);
             var normal = ModeOption("普通");
             var modes = new FlowLayoutPanel
             {
@@ -69,17 +70,18 @@ namespace YCloud
             AddField(outline, 2, FieldLabel("云线图层"), cloudLayer);
             AddField(outline, 3, FieldLabel("引线图层"), markLayer);
 
-            var annotation = AddSection(grid, "版次标注", 1);
+            var annotation = AddSection(grid, "版次标注", 1, edit ? 4 : 5);
             AddField(annotation, 0, mark, revision);
-            AddField(annotation, 1, FieldLabel("文字样式"), style);
-            AddField(annotation, 2, FieldLabel("字高"), height);
-            revision.AccessibleName = "版次";
+            AddField(annotation, 1, FieldLabel("第二行"), revisionSecondLine);
+            AddField(annotation, 2, FieldLabel("文字样式"), style);
+            AddField(annotation, 3, FieldLabel("字高"), height);
 
             scale.Value = (decimal)settings.DrawingScale;
             height.Value = (decimal)settings.Height;
             normal.Checked = !settings.Calligraphy;
             calligraphy.Checked = settings.Calligraphy;
             revision.Text = settings.Revision;
+            revisionSecondLine.Text = settings.RevisionSecondLine;
             cloudLayer.Text = settings.CloudLayer;
             markLayer.Text = settings.MarkLayer;
             style.Items.AddRange(styles);
@@ -103,7 +105,7 @@ namespace YCloud
                 AddModeButton(selector, "矩形云线", CloudMode.Rectangle);
                 AddModeButton(selector, "圆形云线", CloudMode.Circle);
                 AddModeButton(selector, "拾取生成", CloudMode.Pick);
-                annotation.Controls.Add(selector, 0, 3);
+                annotation.Controls.Add(selector, 0, 4);
                 annotation.SetColumnSpan(selector, 2);
             }
             else
@@ -141,6 +143,7 @@ namespace YCloud
                 Calligraphy = calligraphy.Checked,
                 Mark = mark.Checked,
                 Revision = revision.Text.Trim(),
+                RevisionSecondLine = revisionSecondLine.Text.Trim(),
                 Style = (string)style.SelectedItem ?? "Standard",
                 CloudLayer = cloudLayer.Text.Trim(),
                 MarkLayer = markLayer.Text.Trim()
@@ -175,7 +178,7 @@ namespace YCloud
 
         private void UpdateMarkFields()
         {
-            revision.Enabled = style.Enabled = height.Enabled = mark.Checked;
+            revision.Enabled = revisionSecondLine.Enabled = style.Enabled = height.Enabled = mark.Checked;
         }
 
         private static NumericUpDown Number(int decimalPlaces, decimal increment) => new NumericUpDown
@@ -187,10 +190,10 @@ namespace YCloud
             TextAlign = HorizontalAlignment.Right
         };
 
-        private static TableLayoutPanel AddSection(TableLayoutPanel grid, string title, int column)
+        private static TableLayoutPanel AddSection(TableLayoutPanel grid, string title, int column, int rows)
         {
             var group = new GroupBox { Text = title, Dock = DockStyle.Fill, Padding = new Padding(6, 3, 6, 4) };
-            var fields = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4 };
+            var fields = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = rows };
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             for (int index = 0; index < fields.RowCount; index++)

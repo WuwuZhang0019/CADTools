@@ -140,12 +140,12 @@ namespace YCloud
             if (record.MarkParts.Length == 3)
             {
                 if (!(CloudRecord.OwnedPart(record.MarkParts[0], outline, tx, OpenMode.ForRead) is Line) ||
-                    !(CloudRecord.OwnedPart(record.MarkParts[1], outline, tx, OpenMode.ForRead) is Polyline triangle) ||
-                    triangle.NumberOfVertices < 3 ||
-                    !(CloudRecord.OwnedPart(record.MarkParts[2], outline, tx, OpenMode.ForRead) is DBText))
+                    !(CloudRecord.OwnedPart(record.MarkParts[1], outline, tx, OpenMode.ForRead) is Polyline markFrame) ||
+                    markFrame.NumberOfVertices < 3 ||
+                    CloudRecord.OwnedPart(record.MarkParts[2], outline, tx, OpenMode.ForRead) is not (DBText or MText))
                     return null;
 
-                anchor = RevisionMark.GetAnchor(triangle);
+                anchor = RevisionMark.GetAnchor(markFrame);
             }
             return new CloudGripShape(record, frame, reference, outline, anchor);
         }

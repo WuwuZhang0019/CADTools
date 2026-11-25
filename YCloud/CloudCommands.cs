@@ -553,7 +553,7 @@ namespace YCloud
                     Entity[] parts = record.MarkParts.Select(part =>
                         CloudRecord.OwnedPart(part, cloud, scan, OpenMode.ForRead)).ToArray();
                     if (cloud.NumberOfVertices == 0 || record.MarkParts.Contains(id) ||
-                        (parts.Length != 0 && (!(parts[0] is Line) || !(parts[1] is Polyline) || !(parts[2] is DBText))) ||
+                        (parts.Length != 0 && (!(parts[0] is Line) || !(parts[1] is Polyline) || parts[2] is not (DBText or MText))) ||
                         IsUnavailableForUpgrade(cloud, scan) || parts.Any(part => IsUnavailableForUpgrade(part, scan)))
                     {
                         skipped++;

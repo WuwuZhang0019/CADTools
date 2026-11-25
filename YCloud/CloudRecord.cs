@@ -13,6 +13,7 @@ namespace YCloud
         private const string BlockPathKey = "YCLOUD_BLOCK_PATH_V1";
         private const string ParentKey = "YCLOUD_MARK_PARENT_V1";
         private const string PendingMarkLayerKey = "YCLOUD_MARK_LAYER_V1";
+        private const string RevisionSecondLineKey = "YCLOUD_REVISION_SECOND_LINE";
         internal CloudSettings Settings { get; }
         internal int[] Corners { get; }
         internal ObjectId[] MarkParts { get; }
@@ -76,6 +77,7 @@ namespace YCloud
                 Calligraphy = calligraphy != 0,
                 Mark = mark != 0,
                 Revision = revision,
+                RevisionSecondLine = ReadText(cloud, RevisionSecondLineKey, tx) ?? string.Empty,
                 Style = style
             };
             if (!settings.IsValid)
@@ -142,8 +144,8 @@ namespace YCloud
                 return;
             }
 
-            TypedValue[] data = ReadValues(cloud, PendingMarkLayerKey, tx);
-            if (data?.Length == 1 && data[0].Value is string name && !string.IsNullOrWhiteSpace(name))
+            string name = ReadText(cloud, PendingMarkLayerKey, tx);
+            if (!string.IsNullOrWhiteSpace(name))
                 Settings.MarkLayer = name;
         }
 
@@ -178,6 +180,8 @@ namespace YCloud
             }
             data.AddRange(MarkParts.Select(id => new TypedValue((int)DxfCode.SoftPointerId, id)));
             WriteValues(cloud, Boundary == null ? BlockOutlineKey : BlockPathKey, tx, data.ToArray());
+            if (!string.IsNullOrEmpty(Settings.RevisionSecondLine))
+                WriteValues(cloud, RevisionSecondLineKey, tx, new[] { new TypedValue((int)DxfCode.Text, Settings.RevisionSecondLine) });
             // 还没有引线图元时保存预定图层，补放版次时可以恢复。
             if (MarkParts.Length == 0 && Settings.MarkLayer != CloudSettings.DefaultMarkLayer)
                 WriteValues(cloud, PendingMarkLayerKey, tx, new[] { new TypedValue((int)DxfCode.Text, Settings.MarkLayer) });
@@ -209,6 +213,12 @@ namespace YCloud
             if (owner == null || owner.Length != 1 || !(owner[0].Value is ObjectId id) || id != cloud.ObjectId)
                 return null;
             return mode == OpenMode.ForRead ? entity : (Entity)tx.GetObject(candidate, mode);
+        }
+
+        private static string ReadText(DBObject owner, string name, Transaction tx)
+        {
+            TypedValue[] values = ReadValues(owner, name, tx);
+            return values?.Length == 1 ? values[0].Value as string : null;
         }
 
         private static TypedValue[] ReadValues(DBObject owner, string name, Transaction tx)
