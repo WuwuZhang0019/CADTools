@@ -8,12 +8,12 @@ namespace YCloud
 {
     internal sealed class CloudRecord
     {
-        internal const string Key = "YCLOUD_RECTANGLE_V1";
-        private const string BlockOutlineKey = "YCLOUD_BLOCK_RECTANGLE_V1";
-        private const string BlockPathKey = "YCLOUD_BLOCK_PATH_V1";
-        private const string ParentKey = "YCLOUD_MARK_PARENT_V1";
-        private const string PendingMarkLayerKey = "YCLOUD_MARK_LAYER_V1";
-        private const string RevisionSecondLineKey = "YCLOUD_REVISION_SECOND_LINE";
+        internal const string Key = CloudNames.RecordPrefix + "RECTANGLE_V1";
+        private const string BlockOutlineKey = CloudNames.RecordPrefix + "BLOCK_RECTANGLE_V1";
+        private const string BlockPathKey = CloudNames.RecordPrefix + "BLOCK_PATH_V1";
+        private const string ParentKey = CloudNames.RecordPrefix + "MARK_PARENT_V1";
+        private const string PendingMarkLayerKey = CloudNames.RecordPrefix + "MARK_LAYER_V1";
+        private const string RevisionSecondLineKey = CloudNames.RecordPrefix + "REVISION_SECOND_LINE";
         internal CloudSettings Settings { get; }
         internal int[] Corners { get; }
         internal ObjectId[] MarkParts { get; }
@@ -164,7 +164,21 @@ namespace YCloud
                 OwnedPart(MarkParts[2], cloud, tx, OpenMode.ForRead) is DBText or MText;
         }
 
-        internal void ReadLayers(Polyline cloud, Transaction tx)
+        internal CloudSettings ReadCurrentSettings(Polyline cloud, Transaction tx)
+        {
+            ReadLayers(cloud, tx);
+            Settings.Mark = TryReadMark(cloud, tx, out _, out _);
+            if (Settings.Mark)
+            {
+                var text = OwnedPart(MarkParts[2], cloud, tx, OpenMode.ForRead);
+                ObjectId styleId = text is MText mtext ? mtext.TextStyleId : ((DBText)text).TextStyleId;
+                if (!styleId.IsNull)
+                    Settings.Style = ((TextStyleTableRecord)tx.GetObject(styleId, OpenMode.ForRead)).Name;
+            }
+            return Settings;
+        }
+
+        private void ReadLayers(Polyline cloud, Transaction tx)
         {
             Settings.CloudLayer = cloud.Layer;
             if (MarkParts.Length == 3 && OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) is Line leader)

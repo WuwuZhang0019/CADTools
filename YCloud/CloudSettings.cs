@@ -9,7 +9,7 @@ namespace YCloud
 
     internal sealed class CloudSettings
     {
-        private const string RegistryPath = @"Software\YCloud";
+        private const string RegistryPath = CloudNames.RegistryPath;
         private const string RegistryValue = "RectangleSettingsV1";
         private const double AutomaticArcLength = 100;
         internal const double Limit = 100000;
@@ -32,6 +32,7 @@ namespace YCloud
         internal string MarkLayer = DefaultMarkLayer;
 
         internal bool IsValid => GetInputError() == null;
+        internal CloudSettings Copy() => (CloudSettings)MemberwiseClone();
 
         internal string GetInputError()
         {

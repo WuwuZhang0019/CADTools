@@ -9,7 +9,7 @@ namespace YCloud
 {
     internal sealed class CloudGripOverrule : GripOverrule
     {
-        internal const string EditCommandName = "YCLOUDGRIP";
+        internal const string EditCommandName = CloudNames.Grip;
         private static GripEditRequest pending;
 
         public override void GetGripPoints(Entity entity, GripDataCollection grips, double viewUnitSize,

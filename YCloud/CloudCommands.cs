@@ -18,7 +18,7 @@ namespace YCloud
 {
     public sealed partial class CloudCommands
     {
-        [CommandMethod("YUI", CommandFlags.Modal | CommandFlags.NoPaperSpace)]
+        [CommandMethod(CloudNames.Draw, CommandFlags.Modal | CommandFlags.NoPaperSpace)]
         public void DrawCloud()
         {
             Document doc = CadApp.DocumentManager.MdiActiveDocument;
@@ -27,7 +27,7 @@ namespace YCloud
             try
             {
                 string version = typeof(CloudCommands).Assembly.GetName().Version.ToString(3);
-                editor.WriteMessage($"\nYUI {version}");
+                editor.WriteMessage($"\n{CloudNames.Draw} {version}");
                 try
                 {
                     UpgradeLooseClouds(database, editor);
@@ -198,7 +198,7 @@ namespace YCloud
             }
             catch (Exception error)
             {
-                editor.WriteMessage($"\nYUI 绘制失败。{error.Message}");
+                editor.WriteMessage($"\n{CloudNames.Draw} 绘制失败。{error.Message}");
             }
         }
 
@@ -277,30 +277,15 @@ namespace YCloud
             return cloud;
         }
 
-        [CommandMethod("YCLOUDEDIT", CommandFlags.Modal | CommandFlags.UsePickSet)]
-        public void EditCloud()
+        internal static void EditCloud(Document doc, ObjectId id)
         {
-            Document doc = CadApp.DocumentManager.MdiActiveDocument;
             Database database = doc.Database;
             Editor editor = doc.Editor;
             try
             {
-                ObjectId id = CloudIntegration.TakeEditTarget(doc);
-                if (id.IsNull)
-                {
-                    var options = new PromptEntityOptions("\n选择要编辑的修订云线：");
-                    options.SetRejectMessage("\n请选择修订云线。");
-                    options.AddAllowedClass(typeof(Polyline), true);
-                    options.AddAllowedClass(typeof(BlockReference), true);
-                    var selection = editor.GetEntity(options);
-                    if (selection.Status != PromptStatus.OK)
-                        return;
-                    id = selection.ObjectId;
-                }
                 editor.SetImpliedSelection(Array.Empty<ObjectId>());
 
                 CloudSettings settings;
-                Point3d? anchor = null;
                 using (var tx = database.TransactionManager.StartTransaction())
                 {
                     var selected = tx.GetObject(id, OpenMode.ForRead) as Entity;
@@ -310,13 +295,7 @@ namespace YCloud
                         editor.WriteMessage("\n请选择升级云线创建的修订云线。");
                         return;
                     }
-                    if (record.MarkParts.Length == 3 &&
-                        CloudRecord.OwnedPart(record.MarkParts[1], cloud, tx, OpenMode.ForRead) is Polyline outline &&
-                        outline.NumberOfVertices >= 3)
-                        anchor = RevisionMark.GetAnchor(outline);
-                    settings = record.Settings;
-                    settings.Mark = anchor.HasValue;
-                    record.ReadLayers(cloud, tx);
+                    settings = record.ReadCurrentSettings(cloud, tx);
                 }
 
                 using (var form = CreateForm(database, settings, true))
@@ -331,51 +310,56 @@ namespace YCloud
                     CloudRecord record = CloudRecord.ReadSelection(selected, tx, out Polyline original);
                     if (record == null)
                         return;
-                    using (Polyline cloud = CloudGeometry.CopyOutline(original))
-                    {
-                        int[] corners = record.Corners;
-                        if (record.Settings.Minimum != settings.Minimum || record.Settings.Maximum != settings.Maximum ||
-                            record.Settings.DrawingScale != settings.DrawingScale || record.Settings.Calligraphy != settings.Calligraphy)
-                        {
-                            if (!RebuildOutline(cloud, record, settings, ref corners))
-                            {
-                                editor.WriteMessage("\n无法按该比例重建轮廓。弧段过多时请增大比例。");
-                                return;
-                            }
-                        }
-
-                        var existingBlock = selected as BlockReference;
-                        if (!settings.Mark)
-                            anchor = null;
-                        else if (!anchor.HasValue)
-                        {
-                            anchor = PlaceMark(doc, cloud, corners, settings,
-                                existingBlock?.BlockTransform ?? Matrix3d.Identity, false);
-                            if (!anchor.HasValue)
-                                return;
-                        }
-
-                        if (existingBlock != null)
-                        {
-                            // COPY 可能共享块定义。创建新定义，只更新本次所选块参照。
-                            ObjectId definition = WriteDefinition(database, tx, cloud, corners, settings, anchor, record.Boundary);
-                            var writable = (BlockReference)tx.GetObject(id, OpenMode.ForWrite);
-                            writable.BlockTableRecord = definition;
-                        }
-                        else
-                        {
-                            InsertCloud(database, tx, original.OwnerId, cloud, corners, settings, anchor);
-                            foreach (ObjectId part in record.MarkParts)
-                                CloudRecord.OwnedPart(part, original, tx, OpenMode.ForWrite)?.Erase();
-                            tx.GetObject(id, OpenMode.ForWrite).Erase();
-                        }
-                    }
-                    tx.Commit();
+                    Matrix3d transform = (selected as BlockReference)?.BlockTransform ?? Matrix3d.Identity;
+                    if (ApplySettings(selected, original, record, settings, tx,
+                        (cloud, corners) => PlaceMark(doc, cloud, corners, settings, transform, false)))
+                        tx.Commit();
                 }
             }
             catch (Exception error)
             {
-                editor.WriteMessage($"\nYCLOUDEDIT 编辑失败。{error.Message}");
+                editor.WriteMessage($"\n云线编辑失败。{error.Message}");
+            }
+        }
+
+        internal static bool ApplySettings(Entity selected, Polyline original, CloudRecord record,
+            CloudSettings settings, Transaction tx, Func<Polyline, int[], Point3d?> placeMark)
+        {
+            var database = selected.Database;
+            using (Polyline cloud = CloudGeometry.CopyOutline(original))
+            {
+                int[] corners = record.Corners;
+                CloudSettings previous = record.Settings;
+                if ((previous.Minimum != settings.Minimum || previous.Maximum != settings.Maximum ||
+                    previous.DrawingScale != settings.DrawingScale || previous.Calligraphy != settings.Calligraphy) &&
+                    !RebuildOutline(cloud, record, settings, ref corners))
+                    throw new InvalidOperationException("无法按该比例重建轮廓。弧段过多时请增大比例。");
+
+                Point3d? anchor = null;
+                if (settings.Mark)
+                {
+                    anchor = record.TryReadMark(original, tx, out _, out Polyline frame)
+                        ? RevisionMark.GetAnchor(frame) : placeMark(cloud, corners);
+                    if (!anchor.HasValue)
+                        return false;
+                }
+
+                if (selected is BlockReference reference)
+                {
+                    // COPY 可以共享块定义，只替换选中的参照。
+                    var writable = (BlockReference)tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
+                    writable.BlockTableRecord = WriteDefinition(database, tx, cloud, corners, settings, anchor, record.Boundary);
+                    CloudAttributes.Write(writable, settings, tx);
+                    writable.RecordGraphicsModified(true);
+                }
+                else
+                {
+                    InsertCloud(database, tx, original.OwnerId, cloud, corners, settings, anchor, record.Boundary);
+                    foreach (ObjectId part in record.MarkParts)
+                        CloudRecord.OwnedPart(part, original, tx, OpenMode.ForWrite)?.Erase();
+                    tx.GetObject(selected.ObjectId, OpenMode.ForWrite).Erase();
+                }
+                return true;
             }
         }
 
@@ -480,11 +464,11 @@ namespace YCloud
             ObjectId definition = WriteDefinition(database, tx, cloud, corners, settings,
                 anchor?.TransformBy(toLocal), boundary?.TransformBy(toLocal));
             ObjectId referenceLayer = RequireLayer(database, tx, CloudSettings.ReferenceLayer, true);
-            AppendCloudReference(database, tx, spaceId, definition, insertionPoint, referenceLayer);
+            AppendCloudReference(database, tx, spaceId, definition, insertionPoint, referenceLayer, settings);
         }
 
         private static void AppendCloudReference(Database database, Transaction tx, ObjectId spaceId,
-            ObjectId definition, Point3d insertionPoint, ObjectId referenceLayer)
+            ObjectId definition, Point3d insertionPoint, ObjectId referenceLayer, CloudSettings settings)
         {
             var space = (BlockTableRecord)tx.GetObject(spaceId, OpenMode.ForWrite);
             using (var reference = new BlockReference(insertionPoint, definition))
@@ -493,6 +477,7 @@ namespace YCloud
                 reference.LayerId = referenceLayer;
                 space.AppendEntity(reference);
                 tx.AddNewlyCreatedDBObject(reference, true);
+                CloudAttributes.Write(reference, settings, tx);
             }
         }
 
@@ -568,7 +553,8 @@ namespace YCloud
                         }
                         var cloud = (Polyline)tx.GetObject(candidate.Members[0], OpenMode.ForWrite);
                         CloudRecord.PromoteLegacyOutline(cloud, tx);
-                        AppendCloudReference(database, tx, spaceId, definition.ObjectId, candidate.Insertion, referenceLayer);
+                        CloudSettings settings = CloudRecord.ReadLooseOutline(cloud, tx).ReadCurrentSettings(cloud, tx);
+                        AppendCloudReference(database, tx, spaceId, definition.ObjectId, candidate.Insertion, referenceLayer, settings);
                         tx.Commit();
                     }
                     upgraded++;
@@ -635,7 +621,7 @@ namespace YCloud
             }
         }
 
-        private static string ValidateSettings(Database database, CloudSettings settings)
+        internal static string ValidateSettings(Database database, CloudSettings settings)
         {
             string error = ValidateInput(settings);
             if (error != null)

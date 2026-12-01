@@ -8,6 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AutoCAD.NET" Version="23.1.0" ExcludeAssets="runtime" />
-    <Compile Include="../../YCloud/ArcLayout.cs;../../YCloud/CloudGeometry.cs;../../YCloud/CloudPaths.cs;../../YCloud/CloudRecord.cs;../../YCloud/CloudSettings.cs;../../YCloud/CloudStretchOverrule.cs;../../YCloud/CloudStretchPreview.cs" />
+    <Compile Include="../../YCloud/ArcLayout.cs;../../YCloud/CloudGeometry.cs;../../YCloud/CloudNames.cs;../../YCloud/CloudPaths.cs;../../YCloud/CloudRecord.cs;../../YCloud/CloudSettings.cs;../../YCloud/CloudStretchOverrule.cs;../../YCloud/CloudStretchPreview.cs" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,142 @@
+using System;
+using System.Collections.Generic;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
+using static YCloud.CloudPropertyValues;
+
+namespace YCloud
+{
+    // 可编辑的隐藏块属性由 AutoCAD 显示在 Ctrl+1 中，图面仍只绘制云线与版次标注。
+    internal static class CloudAttributes
+    {
+        private static Dictionary<string, AttributeReference> Read(BlockReference reference, Transaction tx)
+        {
+            var result = new Dictionary<string, AttributeReference>();
+            foreach (ObjectId id in reference.AttributeCollection)
+            {
+                if (!id.IsErased && tx.GetObject(id, OpenMode.ForRead) is AttributeReference attribute &&
+                    IsCloudTag(attribute.Tag))
+                    result[attribute.Tag] = attribute;
+            }
+            return result;
+        }
+
+        internal static bool NeedsRefresh(BlockReference reference, CloudSettings settings, Transaction tx)
+        {
+            var attributes = Read(reference, tx);
+            foreach (string tag in Tags)
+                if (!attributes.TryGetValue(tag, out var attribute) || attribute.TextString != Value(settings, tag))
+                    return true;
+            return false;
+        }
+
+        internal static void Write(BlockReference reference, CloudSettings settings, Transaction tx)
+        {
+            var block = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
+            var definitions = new Dictionary<string, AttributeDefinition>();
+            foreach (ObjectId id in block)
+                if (!id.IsErased && id.ObjectClass.DxfName == "ATTDEF" &&
+                    tx.GetObject(id, OpenMode.ForRead) is AttributeDefinition def && IsCloudTag(def.Tag))
+                    definitions[def.Tag] = def;
+
+            var attributes = Read(reference, tx);
+            foreach (string tag in Tags)
+            {
+                string value = Value(settings, tag);
+                if (!definitions.TryGetValue(tag, out var definition))
+                {
+                    tx.GetObject(block.ObjectId, OpenMode.ForWrite);
+                    ObjectId definitionId;
+                    using (var added = new AttributeDefinition())
+                    {
+                        added.SetDatabaseDefaults(reference.Database);
+                        added.Layer = "0";
+                        added.Position = Point3d.Origin;
+                        added.Height = 1;
+                        added.Tag = tag;
+                        added.Prompt = tag;
+                        added.TextString = value;
+                        added.Invisible = true;
+                        added.Preset = true;
+                        added.LockPositionInBlock = true;
+                        definitionId = block.AppendEntity(added);
+                        tx.AddNewlyCreatedDBObject(added, true);
+                    }
+                    definition = (AttributeDefinition)tx.GetObject(definitionId, OpenMode.ForRead);
+                }
+                if (attributes.TryGetValue(tag, out var attribute))
+                {
+                    if (attribute.TextString != value)
+                    {
+                        tx.GetObject(attribute.ObjectId, OpenMode.ForWrite);
+                        attribute.TextString = value;
+                    }
+                }
+                else
+                {
+                    tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
+                    using (var added = new AttributeReference())
+                    {
+                        added.SetAttributeFromBlock(definition, reference.BlockTransform);
+                        added.TextString = value;
+                        reference.AttributeCollection.AppendAttribute(added);
+                        tx.AddNewlyCreatedDBObject(added, true);
+                    }
+                }
+            }
+        }
+
+        internal static bool Synchronize(BlockReference reference, ISet<string> edited, Transaction tx)
+        {
+            var record = CloudRecord.ReadSelection(reference, tx, out Polyline outline);
+            if (record == null)
+                return false;
+            CloudSettings current = record.ReadCurrentSettings(outline, tx);
+            CloudSettings settings = current.Copy();
+            bool changed = false;
+            foreach (var field in Read(reference, tx))
+            {
+                if (!edited.Contains(field.Key) || Value(current, field.Key) == field.Value.TextString)
+                    continue;
+                SetValue(settings, field.Key, field.Value.TextString);
+                changed = true;
+            }
+            if (!changed)
+            {
+                if (!NeedsRefresh(reference, current, tx))
+                    return false;
+                Write(reference, current, tx);
+                return true;
+            }
+            var db = reference.Database;
+            string error = CloudCommands.ValidateSettings(db, settings);
+            if (error != null)
+                throw new ArgumentException(error);
+            if (settings.Style != current.Style)
+            {
+                var styles = (TextStyleTable)tx.GetObject(db.TextStyleTableId, OpenMode.ForRead);
+                if (!styles.Has(settings.Style) || tx.GetObject(styles[settings.Style], OpenMode.ForRead)
+                    is not TextStyleTableRecord style || style.IsShapeFile || style.IsDependent)
+                    throw new ArgumentException("文字样式须填写当前图中可用的样式名。");
+            }
+            bool refreshPalette = NeedsRefresh(reference, settings, tx);
+            CloudCommands.ApplySettings(reference, outline, record, settings, tx,
+                (cloud, _) => DefaultAnchor(cloud, settings));
+            return refreshPalette;
+        }
+
+        private static Point3d DefaultAnchor(Polyline cloud, CloudSettings settings)
+        {
+            // 特性面板开启版次时无需交互拾点，在云线平面右上方放置标注。
+            Point2d corner = cloud.GetPoint2dAt(0);
+            for (int i = 1; i < cloud.NumberOfVertices; i++)
+            {
+                Point2d vertex = cloud.GetPoint2dAt(i);
+                corner = new Point2d(Math.Max(corner.X, vertex.X), Math.Max(corner.Y, vertex.Y));
+            }
+            double height = settings.Height * settings.DrawingScale;
+            return new Point3d(corner.X + 2 * height, corner.Y + 3 * height, cloud.Elevation)
+                .TransformBy(Matrix3d.PlaneToWorld(cloud.Normal));
+        }
+    }
+}

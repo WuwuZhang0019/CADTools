@@ -29,7 +29,10 @@ namespace YCloud
                     try
                     {
                         foreach (ObjectId id in source)
-                            members.Add(id, (Entity)tx.GetObject(id, OpenMode.ForRead).Clone());
+                        {
+                            if (id.ObjectClass.DxfName != "ATTDEF")
+                                members.Add(id, (Entity)tx.GetObject(id, OpenMode.ForRead).Clone());
+                        }
                         clone.Goodbye += OnGoodbye;
                         samples.Add(clone.UnmanagedObject, members);
                     }

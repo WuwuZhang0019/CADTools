@@ -35,7 +35,7 @@ namespace YCloud
                     if (shape == null || (request.Index == RectangleGripFrame.RevisionGrip && !shape.RevisionAnchor.HasValue))
                         return;
 
-                    shape.Record.ReadLayers(outline, read);
+                    shape.Record.ReadCurrentSettings(outline, read);
                     definitionId = reference.BlockTableRecord;
                     if (shape.RevisionAnchor.HasValue)
                         style = ResolveStyle(database, read, shape.Record.Settings);
@@ -111,9 +111,12 @@ namespace YCloud
                         if (moveAll)
                             reference.TransformBy(Matrix3d.Displacement(jig.Point - originalGrip));
                         else
+                        {
                             // 只替换当前参照的块定义，保持已经复制的云线独立。
                             reference.BlockTableRecord = WriteDefinition(database, tx, preview, corners,
                                 shape.Record.Settings, finalAnchor, boundary);
+                            CloudAttributes.Write(reference, shape.Record.Settings, tx);
+                        }
                         tx.Commit();
                     }
                 }
