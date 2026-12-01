@@ -499,7 +499,7 @@ namespace YCloud
         private static ObjectId WriteDefinition(Database database, Transaction tx, Polyline cloud, int[] corners,
             CloudSettings settings, Point3d? anchor, CloudBoundary boundary = null)
         {
-            using (var definition = CreateEmptyCloudBlock(database, tx))
+            using (var definition = CloudRecord.CreateDefinition(database, tx))
             {
                 cloud.LayerId = RequireLayer(database, tx, settings.CloudLayer, true);
                 cloud.ColorIndex = 256;
@@ -510,23 +510,6 @@ namespace YCloud
                     : Array.Empty<ObjectId>();
                 new CloudRecord(settings, corners, parts, boundary).WriteBlockOutline(cloud, tx);
                 return definition.ObjectId;
-            }
-        }
-
-        private static BlockTableRecord CreateEmptyCloudBlock(Database database, Transaction tx)
-        {
-            var table = (BlockTable)tx.GetObject(database.BlockTableId, OpenMode.ForWrite);
-            var definition = new BlockTableRecord { Name = "*U" };
-            try
-            {
-                table.Add(definition);
-                tx.AddNewlyCreatedDBObject(definition, true);
-                return definition;
-            }
-            catch
-            {
-                definition.Dispose();
-                throw;
             }
         }
 
@@ -569,7 +552,7 @@ namespace YCloud
                 try
                 {
                     using (var tx = database.TransactionManager.StartTransaction())
-                    using (var definition = CreateEmptyCloudBlock(database, tx))
+                    using (var definition = CloudRecord.CreateDefinition(database, tx))
                     using (var members = new ObjectIdCollection(candidate.Members))
                     {
                         ObjectId referenceLayer = RequireLayer(database, tx, CloudSettings.ReferenceLayer, true);

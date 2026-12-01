@@ -1,0 +1,191 @@
+using System;
+using System.Linq;
+using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.EditorInput;
+using Autodesk.AutoCAD.Geometry;
+using Autodesk.AutoCAD.Runtime;
+using CadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
+using YCloud;
+
+[assembly: ExtensionApplication(typeof(YCloudTests.NativeStretchTest))]
+[assembly: CommandClass(typeof(YCloudTests.NativeStretchTest))]
+
+namespace YCloudTests
+{
+    // 2026-12-01：在旧版 YUI 旁边 NETLOAD。自动回归命令仅在空白模型空间生成样例。
+    public sealed class NativeStretchTest : IExtensionApplication
+    {
+        public void Initialize()
+        {
+            CloudStretchOverrule.Register();
+            Overrule.Overruling = true;
+        }
+
+        public void Terminate() => CloudStretchOverrule.Unregister();
+
+        [CommandMethod("YUISTRETCHTEST", CommandFlags.Modal | CommandFlags.NoPaperSpace)]
+        public void Run()
+        {
+            var doc = CadApp.DocumentManager.MdiActiveDocument;
+            try
+            {
+                Run(doc.Database, doc.Editor);
+            }
+            catch (System.Exception error)
+            {
+                doc.Editor.WriteMessage($"\nYUISTRETCHTEST FAIL：{error.Message}");
+            }
+        }
+
+        private static void Run(Database db, Editor ed)
+        {
+            ObjectId triangle, copy, rectangle, line;
+            using (var tx = db.TransactionManager.StartTransaction())
+            {
+                var space = (BlockTableRecord)tx.GetObject(db.CurrentSpaceId, OpenMode.ForRead);
+                if (space.Cast<ObjectId>().Any())
+                {
+                    ed.WriteMessage("\n自动回归请使用空白模型空间。要测试已有云线，可在当前图纸直接使用 STRETCH。");
+                    return;
+                }
+                space = (BlockTableRecord)tx.GetObject(db.CurrentSpaceId, OpenMode.ForWrite);
+                ObjectId oldDef = MakeDefinition(db, tx, true);
+                triangle = Append(space, tx, new BlockReference(Point3d.Origin, oldDef));
+                copy = Append(space, tx, new BlockReference(new Point3d(0, 30, 0), oldDef));
+                rectangle = Append(space, tx, new BlockReference(new Point3d(0, 60, 0), MakeDefinition(db, tx, false)));
+                line = Append(space, tx, new Line(new Point3d(18, 6, 0), new Point3d(40, 6, 0)));
+                tx.Commit();
+            }
+
+            var delta = new Vector3d(8, 5, 0);
+            var oldTriangle = Read(db, triangle);
+            var oldCopy = Read(db, copy);
+            var oldRectangle = Read(db, rectangle);
+            var originalUcs = ed.CurrentUserCoordinateSystem;
+            using (var originalView = ed.GetCurrentView())
+            {
+                try
+                {
+                    ed.CurrentUserCoordinateSystem = Matrix3d.Identity;
+                    ed.Command("_.PLAN", "_World");
+                    ed.Command("_.ZOOM", "_Window", "_non", new Point3d(-15, -15, 0), "_non", new Point3d(70, 85, 0));
+                    Stretch(ed, 0, delta);
+                    Check(oldTriangle, Read(db, triangle), delta);
+                    Check(oldCopy, Read(db, copy), default);
+                    Check(oldRectangle, Read(db, rectangle), default);
+                    using (var tx = db.TransactionManager.StartOpenCloseTransaction())
+                    {
+                        var ordinary = (Line)tx.GetObject(line, OpenMode.ForRead);
+                        if (!ordinary.StartPoint.IsEqualTo(new Point3d(18, 6, 0)) ||
+                            !ordinary.EndPoint.IsEqualTo(new Point3d(40, 6, 0) + delta))
+                            throw new InvalidOperationException("同一交叉框里的普通直线拉伸不正确。");
+                    }
+                    Stretch(ed, 60, delta);
+                    Check(oldRectangle, Read(db, rectangle), delta);
+                    Check(oldTriangle, Read(db, triangle), delta);
+                    ed.WriteMessage("\nYUISTRETCHTEST PASS：原生 STRETCH 已移动两个标注，云线端、共享副本和混选直线核对通过。");
+                }
+                finally
+                {
+                    ed.CurrentUserCoordinateSystem = originalUcs;
+                    ed.SetCurrentView(originalView);
+                }
+            }
+        }
+
+        private static void Stretch(Editor ed, int y, Vector3d delta) =>
+            ed.Command("_.STRETCH", "_C", "_non", new Point3d(49, y + 10, 0), "_non", new Point3d(31, y - 10, 0),
+                "", "_non", Point3d.Origin, "_non", Point3d.Origin + delta);
+
+        private static ObjectId MakeDefinition(Database db, Transaction tx, bool legacy)
+        {
+            var settings = new CloudSettings { Height = 2, DrawingScale = 1, Style = "Standard",
+                Revision = "A1", RevisionSecondLine = legacy ? "" : "照明调整" };
+            using (var def = CloudRecord.CreateDefinition(db, tx))
+            using (var cloud = new Polyline())
+            {
+                cloud.SetDatabaseDefaults(db);
+                var corners = CloudGeometry.RectangularCorners(Point3d.Origin, new Point3d(20, 10, 0));
+                if (!CloudGeometry.SetOutline(cloud, corners, settings, out int[] indices))
+                    throw new InvalidOperationException("测试云线轮廓无效。");
+                def.AppendEntity(cloud);
+                tx.AddNewlyCreatedDBObject(cloud, true);
+                var ids = new ObjectId[3];
+                if (legacy)
+                {
+                    using (var frame = new Polyline(3))
+                    {
+                        frame.AddVertexAt(0, new Point2d(35, -2), 0, 0, 0);
+                        frame.AddVertexAt(1, new Point2d(45, -2), 0, 0, 0);
+                        frame.AddVertexAt(2, new Point2d(40, 4), 0, 0, 0);
+                        frame.Closed = true;
+                        ids[0] = Append(def, tx, new Line(new Point3d(20, 0, 0), new Point3d(40, 4, 0)));
+                        ids[1] = def.AppendEntity(frame);
+                        tx.AddNewlyCreatedDBObject(frame, true);
+                        ids[2] = Append(def, tx, new DBText { TextString = settings.Revision, Height = 2, Position = new Point3d(38, -1, 0) });
+                    }
+                }
+                else
+                {
+                    using (var mark = new RevisionMark(db, cloud, indices, new Point3d(40, 0, 0), settings, db.Textstyle))
+                        for (int i = 0; i < ids.Length; i++)
+                        {
+                            ids[i] = def.AppendEntity(mark.Entities[i]);
+                            tx.AddNewlyCreatedDBObject(mark.Entities[i], true);
+                        }
+                }
+                foreach (var id in ids)
+                    CloudRecord.LinkMarkPart((Entity)tx.GetObject(id, OpenMode.ForWrite), cloud.ObjectId, tx);
+                new CloudRecord(settings, indices, ids).WriteBlockOutline(cloud, tx);
+                return def.ObjectId;
+            }
+        }
+
+        private static ObjectId Append(BlockTableRecord owner, Transaction tx, Entity entity)
+        {
+            using (entity)
+            {
+                ObjectId id = owner.AppendEntity(entity);
+                tx.AddNewlyCreatedDBObject(entity, true);
+                return id;
+            }
+        }
+
+        private sealed class Snapshot
+        {
+            internal Point3d[] Fixed, Moving;
+            internal string Text, SecondLine;
+        }
+
+        private static Snapshot Read(Database db, ObjectId id)
+        {
+            using (var tx = db.TransactionManager.StartOpenCloseTransaction())
+            {
+                var reference = (BlockReference)tx.GetObject(id, OpenMode.ForRead);
+                var record = CloudRecord.ReadSelection(reference, tx, out Polyline cloud);
+                if (record == null || !record.TryReadMark(cloud, tx, out Line leader, out Polyline frame))
+                    throw new InvalidOperationException("拉伸前后云线和标注的关联应当有效。");
+                var text = tx.GetObject(record.MarkParts[2], OpenMode.ForRead);
+                var label = text is DBText single ? single.Position : ((MText)text).Location;
+                return new Snapshot
+                {
+                    Fixed = Enumerable.Range(0, cloud.NumberOfVertices).Select(cloud.GetPoint3dAt)
+                        .Concat(new[] { leader.StartPoint }).Select(p => p.TransformBy(reference.BlockTransform)).ToArray(),
+                    Moving = Enumerable.Range(0, frame.NumberOfVertices).Select(frame.GetPoint3dAt)
+                        .Concat(new[] { label, leader.EndPoint }).Select(p => p.TransformBy(reference.BlockTransform)).ToArray(),
+                    Text = text is DBText old ? old.TextString : ((MText)text).Contents,
+                    SecondLine = record.Settings.RevisionSecondLine
+                };
+            }
+        }
+
+        private static void Check(Snapshot before, Snapshot after, Vector3d delta)
+        {
+            bool Matches(Point3d[] a, Point3d[] b, Vector3d shift) =>
+                a.Length == b.Length && a.Select((point, i) => (point + shift).IsEqualTo(b[i])).All(same => same);
+            if (!Matches(before.Fixed, after.Fixed, default) || !Matches(before.Moving, after.Moving, delta) ||
+                before.Text != after.Text || before.SecondLine != after.SecondLine)
+                throw new InvalidOperationException("云线、引线端点或标注未满足框选位移。");
+        }
+    }
+}

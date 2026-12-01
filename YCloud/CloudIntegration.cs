@@ -21,6 +21,7 @@ namespace YCloud
         {
             Overrule.AddOverrule(RXObject.GetClass(typeof(Polyline)), EraseRule, false);
             Overrule.AddOverrule(RXObject.GetClass(typeof(BlockReference)), GripRule, false);
+            CloudStretchOverrule.Register();
             Overrule.Overruling = true;
             CadApp.BeginDoubleClick += OnDoubleClick;
             CadApp.DocumentManager.DocumentLockModeChanged += OnLockModeChanged;
@@ -32,6 +33,7 @@ namespace YCloud
             CadApp.Idle -= OnIdle;
             CadApp.DocumentManager.DocumentLockModeChanged -= OnLockModeChanged;
             CadApp.BeginDoubleClick -= OnDoubleClick;
+            CloudStretchOverrule.Unregister();
             Overrule.RemoveOverrule(RXObject.GetClass(typeof(BlockReference)), GripRule);
             Overrule.RemoveOverrule(RXObject.GetClass(typeof(Polyline)), EraseRule);
         }

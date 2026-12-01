@@ -139,10 +139,7 @@ namespace YCloud
             Point3d? anchor = null;
             if (record.MarkParts.Length == 3)
             {
-                if (!(CloudRecord.OwnedPart(record.MarkParts[0], outline, tx, OpenMode.ForRead) is Line) ||
-                    !(CloudRecord.OwnedPart(record.MarkParts[1], outline, tx, OpenMode.ForRead) is Polyline markFrame) ||
-                    markFrame.NumberOfVertices < 3 ||
-                    CloudRecord.OwnedPart(record.MarkParts[2], outline, tx, OpenMode.ForRead) is not (DBText or MText))
+                if (!record.TryReadMark(outline, tx, out _, out Polyline markFrame))
                     return null;
 
                 anchor = RevisionMark.GetAnchor(markFrame);

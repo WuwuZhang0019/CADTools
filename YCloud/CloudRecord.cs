@@ -27,6 +27,23 @@ namespace YCloud
             Boundary = boundary;
         }
 
+        internal static BlockTableRecord CreateDefinition(Database database, Transaction tx)
+        {
+            var table = (BlockTable)tx.GetObject(database.BlockTableId, OpenMode.ForWrite);
+            var definition = new BlockTableRecord { Name = "*U" };
+            try
+            {
+                table.Add(definition);
+                tx.AddNewlyCreatedDBObject(definition, true);
+                return definition;
+            }
+            catch
+            {
+                definition.Dispose();
+                throw;
+            }
+        }
+
         internal static CloudRecord ReadSelection(Entity selected, Transaction tx, out Polyline outline)
         {
             outline = selected as Polyline;
@@ -135,6 +152,18 @@ namespace YCloud
         private static ObjectId[] PartIds(TypedValue[] data, int offset) =>
             data.Skip(offset).Select(value => value.Value is ObjectId id ? id : ObjectId.Null).ToArray();
 
+        internal bool TryReadMark(Polyline cloud, Transaction tx, out Line leader, out Polyline frame)
+        {
+            leader = null;
+            frame = null;
+            if (MarkParts.Length != 3)
+                return false;
+            leader = OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) as Line;
+            frame = OwnedPart(MarkParts[1], cloud, tx, OpenMode.ForRead) as Polyline;
+            return leader != null && frame != null && frame.NumberOfVertices >= 3 &&
+                OwnedPart(MarkParts[2], cloud, tx, OpenMode.ForRead) is DBText or MText;
+        }
+
         internal void ReadLayers(Polyline cloud, Transaction tx)
         {
             Settings.CloudLayer = cloud.Layer;
@@ -226,6 +255,11 @@ namespace YCloud
             if (owner.ExtensionDictionary.IsNull)
                 return null;
             var dictionary = (DBDictionary)tx.GetObject(owner.ExtensionDictionary, OpenMode.ForRead);
+#if YCLOUD_STRETCH_TEST
+            // 独立测试 DLL 也能识别之前用 YUITEST 画的云线。
+            if (!dictionary.Contains(name))
+                name = name.Replace("YCLOUD_", "YCLOUDTEST_");
+#endif
             if (!dictionary.Contains(name))
                 return null;
             if (!(tx.GetObject(dictionary.GetAt(name), OpenMode.ForRead) is Xrecord record))
