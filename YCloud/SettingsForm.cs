@@ -66,7 +66,7 @@ namespace YCloud
             modes.Controls.Add(calligraphy);
             outline.Controls.Add(modes, 0, 0);
             outline.SetColumnSpan(modes, 2);
-            AddField(outline, 1, FieldLabel("出图比例 1∶"), scale);
+            AddField(outline, 1, FieldLabel("比例 1∶"), scale);
             AddField(outline, 2, FieldLabel("云线图层"), cloudLayer);
             AddField(outline, 3, FieldLabel("引线图层"), markLayer);
 

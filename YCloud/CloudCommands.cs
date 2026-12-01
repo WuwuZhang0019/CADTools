@@ -255,7 +255,7 @@ namespace YCloud
             {
                 Polyline rectangle = MakeCloud(database, settings, plane, start, finish, out corners);
                 if (rectangle == null)
-                    editor.WriteMessage("\n矩形宽高须大于零。弧段过多时请增大出图比例。");
+                    editor.WriteMessage("\n矩形宽高须大于零。弧段过多时请增大比例。");
                 return rectangle;
             }
 
@@ -273,7 +273,7 @@ namespace YCloud
         {
             Polyline cloud = CloudPaths.MakePicked(document.Database, settings, boundary);
             if (cloud == null)
-                document.Editor.WriteMessage("\n无法生成该轮廓。弧段过多时请增大出图比例。");
+                document.Editor.WriteMessage("\n无法生成该轮廓。弧段过多时请增大比例。");
             return cloud;
         }
 
@@ -339,7 +339,7 @@ namespace YCloud
                         {
                             if (!RebuildOutline(cloud, record, settings, ref corners))
                             {
-                                editor.WriteMessage("\n无法按该比例重建轮廓。弧段过多时请增大出图比例。");
+                                editor.WriteMessage("\n无法按该比例重建轮廓。弧段过多时请增大比例。");
                                 return;
                             }
                         }

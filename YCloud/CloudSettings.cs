@@ -20,8 +20,8 @@ namespace YCloud
         internal const string DefaultMarkLayer = "DIM_MODI-Y";
         internal double Minimum = 5;
         internal double Maximum = 15;
-        internal double Height = 5;
-        internal double DrawingScale = 100;
+        internal double Height = 20;
+        internal double DrawingScale = 20;
         internal CloudMode Mode;
         internal bool Calligraphy;
         internal bool Mark = true;
@@ -39,7 +39,7 @@ namespace YCloud
                 !InRange(DrawingScale) || (Mark && string.IsNullOrWhiteSpace(Revision)) ||
                 (Revision?.Length ?? 0) > RevisionLineLimit || (RevisionSecondLine?.Length ?? 0) > RevisionLineLimit ||
                 string.IsNullOrWhiteSpace(Style))
-                return "请检查出图比例、字高和版次。";
+                return "请检查比例、字高和版次。";
             if (string.IsNullOrWhiteSpace(CloudLayer) || string.IsNullOrWhiteSpace(MarkLayer) ||
                 CloudLayer.Length > LayerNameLimit || MarkLayer.Length > LayerNameLimit)
                 return "请为云线和引线分别填写有效的图层名。";
