@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
@@ -107,7 +108,7 @@ namespace YCloud
         private static void StretchDefinition(BlockReference reference, BlockTableRecord source, Transaction tx,
             ObjectId[] mark, Vector3d offset)
         {
-            // 单个参照只写原有的三个图元，反复拉伸不会不断增大块表。
+            // 单个参照直接移动已有的标注图元。
             if (IsOnlyReference(source, reference.ObjectId))
             {
                 MoveMark(tx, mark, offset);
@@ -152,16 +153,18 @@ namespace YCloud
         {
             var leader = (Line)tx.GetObject(mark[0], OpenMode.ForWrite);
             var frame = (Polyline)tx.GetObject(mark[1], OpenMode.ForWrite);
-            var text = (Entity)tx.GetObject(mark[2], OpenMode.ForWrite);
-            MoveMark(leader, frame, text, offset);
+            var labels = mark.Skip(2).Select(id => (Entity)tx.GetObject(id, OpenMode.ForWrite));
+            MoveMark(leader, frame, labels, offset);
         }
 
-        internal static void MoveMark(Line leader, Polyline frame, Entity text, Vector3d offset)
+        internal static void MoveMark(Line leader, Polyline frame, IEnumerable<Entity> labels,
+            Vector3d offset)
         {
             Matrix3d move = Matrix3d.Displacement(offset);
             leader.EndPoint += offset;
             frame.TransformBy(move);
-            text.TransformBy(move);
+            foreach (Entity label in labels)
+                label.TransformBy(move);
         }
     }
 }

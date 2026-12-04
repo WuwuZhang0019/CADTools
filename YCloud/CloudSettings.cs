@@ -27,6 +27,8 @@ namespace YCloud
         internal bool Mark = true;
         internal string Revision = "1";
         internal string RevisionSecondLine = string.Empty;
+        // 图纸属性，随单条云线保存。
+        internal DateTime? DrawnDate;
         internal string Style = "_TCH_LABEL";
         internal string CloudLayer = DefaultCloudLayer;
         internal string MarkLayer = DefaultMarkLayer;

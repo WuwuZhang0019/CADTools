@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
 using Autodesk.AutoCAD.GraphicsInterface;
@@ -42,7 +43,8 @@ namespace YCloud
                         throw;
                     }
                 }
-                CloudStretchOverrule.MoveMark((Line)members[mark[0]], (Polyline)members[mark[1]], members[mark[2]], offset);
+                CloudStretchOverrule.MoveMark((Line)members[mark[0]], (Polyline)members[mark[1]],
+                    mark.Skip(2).Select(id => members[id]), offset);
             }
         }
 

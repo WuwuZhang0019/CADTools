@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
 
@@ -120,7 +121,8 @@ namespace YCloud
             var leader = new Line();
             var frame = new Polyline(4);
             var text = new MText();
-            Entities = new Entity[] { leader, frame, text };
+            var date = settings.DrawnDate.HasValue ? new MText() : null;
+            Entities = date == null ? new Entity[] { leader, frame, text } : new Entity[] { leader, frame, text, date };
             try
             {
                 foreach (Entity entity in Entities)
@@ -151,8 +153,24 @@ namespace YCloud
                 Point3d start = corners.Length == 0
                     ? NearestVertex(cloud, cloud.NumberOfVertices, null, worldCenter)
                     : NearestVertex(cloud, corners.Length, corners, worldCenter);
-                leader.EndPoint = FrameEdgeToward(center, start.TransformBy(toPlane), halfWidth, halfHeight).TransformBy(toWorld);
+                Point3d startOnPlane = start.TransformBy(toPlane);
+                Point3d end = FrameEdgeToward(center, startOnPlane, halfWidth, halfHeight);
+                leader.EndPoint = end.TransformBy(toWorld);
                 leader.StartPoint = start;
+
+                if (date != null)
+                {
+                    // 靠近标注框的引线段上方留出间距，避免日期盖住边框。
+                    Vector3d towardCloud = startOnPlane - end;
+                    Point3d nearFrame = end + towardCloud * Math.Min(0.2, height / Math.Max(height, towardCloud.Length));
+                    date.TextStyleId = style;
+                    date.TextHeight = height * 0.75;
+                    date.Width = 0;
+                    date.Attachment = AttachmentPoint.BottomCenter;
+                    date.Location = new Point3d(nearFrame.X, Math.Max(nearFrame.Y, center.Y + halfHeight) + 0.25 * height, center.Z);
+                    date.Contents = settings.DrawnDate.Value.ToString("yyyy.M.d", CultureInfo.InvariantCulture);
+                    date.TransformBy(toWorld);
+                }
             }
             catch
             {

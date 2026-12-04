@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
@@ -14,6 +15,7 @@ namespace YCloud
         private const string ParentKey = CloudNames.RecordPrefix + "MARK_PARENT_V1";
         private const string PendingMarkLayerKey = CloudNames.RecordPrefix + "MARK_LAYER_V1";
         private const string RevisionSecondLineKey = CloudNames.RecordPrefix + "REVISION_SECOND_LINE";
+        private const string DrawnDateKey = CloudNames.RecordPrefix + "DRAWN_DATE";
         internal CloudSettings Settings { get; }
         internal int[] Corners { get; }
         internal ObjectId[] MarkParts { get; }
@@ -85,6 +87,7 @@ namespace YCloud
                 !(data[6].Value is string revision) || !(data[7].Value is string style))
                 return null;
 
+            TypedValue[] date = ReadValues(cloud, DrawnDateKey, tx);
             var settings = new CloudSettings
             {
                 Minimum = minimum,
@@ -95,20 +98,24 @@ namespace YCloud
                 Mark = mark != 0,
                 Revision = revision,
                 RevisionSecondLine = ReadText(cloud, RevisionSecondLineKey, tx) ?? string.Empty,
+                DrawnDate = DateTime.TryParseExact(date?.FirstOrDefault().Value as string, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out DateTime drawnDate) ? drawnDate : (DateTime?)null,
                 Style = style
             };
             if (!settings.IsValid)
                 return null;
 
+            ObjectId datePart = settings.DrawnDate.HasValue && date?.Length == 2 && date[1].Value is ObjectId id &&
+                OwnedPart(id, cloud, tx, OpenMode.ForRead) is MText ? id : ObjectId.Null;
             if (key == BlockPathKey)
-                return ReadPath(data, settings);
-            if ((data.Length != 12 && data.Length != 15) || data.Skip(8).Take(4).Any(value => !(value.Value is int)))
+                return ReadPath(data, settings, datePart);
+            if (data.Length is not (12 or 15) || data.Skip(8).Take(4).Any(value => !(value.Value is int)))
                 return null;
             int[] corners = data.Skip(8).Take(4).Select(value => (int)value.Value).ToArray();
-            return new CloudRecord(settings, corners, PartIds(data, 12));
+            return new CloudRecord(settings, corners, PartIds(data, 12, datePart));
         }
 
-        private static CloudRecord ReadPath(TypedValue[] data, CloudSettings settings)
+        private static CloudRecord ReadPath(TypedValue[] data, CloudSettings settings, ObjectId datePart)
         {
             const int header = 17;
             if (data.Length < header || !(data[8].Value is short mode) ||
@@ -117,7 +124,7 @@ namespace YCloud
                 !(data[12].Value is double elevation) || !(data[13].Value is double radius) ||
                 !(data[14].Value is int pointCount) || !(data[15].Value is int breakCount) || !(data[16].Value is int markCount) ||
                 pointCount < 1 || pointCount > 65536 || breakCount < 0 || breakCount > pointCount ||
-                (markCount != 0 && markCount != 3) || data.Length != header + pointCount * 2 + breakCount + markCount ||
+                markCount is not (0 or 3) || data.Length != header + pointCount * 2 + breakCount + markCount ||
                 !Finite(nx) || !Finite(ny) || !Finite(nz) || !Finite(elevation) || !Finite(radius) || radius < 0)
                 return null;
 
@@ -144,19 +151,24 @@ namespace YCloud
             }
             settings.Mode = (CloudMode)mode;
             var boundary = new CloudBoundary(normal, elevation, points, breaks, radius);
-            return new CloudRecord(settings, Array.Empty<int>(), PartIds(data, offset), boundary);
+            return new CloudRecord(settings, Array.Empty<int>(), PartIds(data, offset, datePart), boundary);
         }
 
         private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
 
-        private static ObjectId[] PartIds(TypedValue[] data, int offset) =>
-            data.Skip(offset).Select(value => value.Value is ObjectId id ? id : ObjectId.Null).ToArray();
+        private static ObjectId[] PartIds(TypedValue[] data, int offset, ObjectId datePart)
+        {
+            var parts = data.Skip(offset).Select(value => value.Value is ObjectId id ? id : ObjectId.Null);
+            if (data.Length > offset && !datePart.IsNull)
+                parts = parts.Concat(new[] { datePart });
+            return parts.ToArray();
+        }
 
         internal bool TryReadMark(Polyline cloud, Transaction tx, out Line leader, out Polyline frame)
         {
             leader = null;
             frame = null;
-            if (MarkParts.Length != 3)
+            if (MarkParts.Length < 3)
                 return false;
             leader = OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) as Line;
             frame = OwnedPart(MarkParts[1], cloud, tx, OpenMode.ForRead) as Polyline;
@@ -181,7 +193,7 @@ namespace YCloud
         private void ReadLayers(Polyline cloud, Transaction tx)
         {
             Settings.CloudLayer = cloud.Layer;
-            if (MarkParts.Length == 3 && OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) is Line leader)
+            if (MarkParts.Length >= 3 && OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) is Line leader)
             {
                 Settings.MarkLayer = leader.Layer;
                 return;
@@ -212,7 +224,7 @@ namespace YCloud
                 data.Add(new TypedValue((int)DxfCode.Int16, (short)Settings.Mode));
                 data.AddRange(new[] { Boundary.Normal.X, Boundary.Normal.Y, Boundary.Normal.Z, Boundary.Elevation, Boundary.Radius }
                     .Select(value => new TypedValue((int)DxfCode.Real, value)));
-                data.AddRange(new[] { Boundary.Points.Length, Boundary.BreakIndices.Length, MarkParts.Length }
+                data.AddRange(new[] { Boundary.Points.Length, Boundary.BreakIndices.Length, Math.Min(3, MarkParts.Length) }
                     .Select(value => new TypedValue((int)DxfCode.Int32, value)));
                 foreach (Point2d point in Boundary.Points)
                 {
@@ -221,10 +233,20 @@ namespace YCloud
                 }
                 data.AddRange(Boundary.BreakIndices.Select(index => new TypedValue((int)DxfCode.Int32, index)));
             }
-            data.AddRange(MarkParts.Select(id => new TypedValue((int)DxfCode.SoftPointerId, id)));
+            data.AddRange(MarkParts.Take(3).Select(id => new TypedValue((int)DxfCode.SoftPointerId, id)));
             WriteValues(cloud, Boundary == null ? BlockOutlineKey : BlockPathKey, tx, data.ToArray());
             if (!string.IsNullOrEmpty(Settings.RevisionSecondLine))
                 WriteValues(cloud, RevisionSecondLineKey, tx, new[] { new TypedValue((int)DxfCode.Text, Settings.RevisionSecondLine) });
+            if (Settings.DrawnDate.HasValue)
+            {
+                // 保留原有版次记录的布局，把日期文本的引用与日期值存放在一起。
+                var date = new List<TypedValue> {
+                    new TypedValue((int)DxfCode.Text, Settings.DrawnDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                };
+                if (MarkParts.Length > 3)
+                    date.Add(new TypedValue((int)DxfCode.SoftPointerId, MarkParts[3]));
+                WriteValues(cloud, DrawnDateKey, tx, date.ToArray());
+            }
             // 还没有引线图元时保存预定图层，补放版次时可以恢复。
             if (MarkParts.Length == 0 && Settings.MarkLayer != CloudSettings.DefaultMarkLayer)
                 WriteValues(cloud, PendingMarkLayerKey, tx, new[] { new TypedValue((int)DxfCode.Text, Settings.MarkLayer) });

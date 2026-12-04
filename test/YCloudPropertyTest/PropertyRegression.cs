@@ -36,7 +36,8 @@ namespace YCloud
         {
             using (var tx = db.TransactionManager.StartTransaction())
             {
-                var settings = new CloudSettings { Mark = false, Style = "Standard" };
+                var drawnDate = new DateTime(2026, 12, 4);
+                var settings = new CloudSettings { Mark = false, Style = "Standard", DrawnDate = drawnDate };
                 using (var outline = MakeCloud(db, settings, Matrix3d.Identity, Point3d.Origin,
                     new Point3d(1600, 900, 0), out var corners))
                     InsertCloud(db, tx, db.CurrentSpaceId, outline, corners, settings, null);
@@ -75,6 +76,10 @@ namespace YCloud
                     var record = CloudRecord.ReadSelection(copy, tx, out var cloud);
                     Require(record.TryReadMark(cloud, tx, out var leader, out var frame), "版次未生成。");
                     var text = (MText)tx.GetObject(record.MarkParts[2], OpenMode.ForRead);
+                    var date = (MText)tx.GetObject(record.MarkParts[3], OpenMode.ForRead);
+                    Require(record.Settings.DrawnDate == drawnDate && date.Contents == "2026.12.4" &&
+                        date.Layer == leader.Layer && date.Location.Y > frame.GeometricExtents.MaxPoint.Y,
+                        "创建日期未保留在标注上方。");
                     Require(cloud.Layer == "CLOUD-P" && leader.Layer == "CLOUD-Y" && frame.NumberOfVertices == 4, "框线或图层错误。");
                     Require(!((LayerTableRecord)tx.GetObject(leader.LayerId, OpenMode.ForRead)).IsPlottable, "引线图层应为不打印。");
                     Require(text.TextHeight == 45 && text.TextStyleId == styles["YCloudTestStyle"] &&
@@ -86,7 +91,9 @@ namespace YCloud
                         (AttributeReference)tx.GetObject(id, OpenMode.ForWrite)).Single(a => a.Tag == "修改版次");
                     toggle.TextString = "否";
                     CloudAttributes.Synchronize(copy, new HashSet<string> { toggle.Tag }, tx);
-                    Require(CloudRecord.ReadSelection(copy, tx, out _).MarkParts.Length == 0, "关闭版次后标注仍在图面。");
+                    var unmarked = CloudRecord.ReadSelection(copy, tx, out _);
+                    Require(unmarked.MarkParts.Length == 0 && unmarked.Settings.DrawnDate == drawnDate,
+                        "关闭版次后未正确保留原绘制日期。");
                 }
                 tx.Commit();
             }

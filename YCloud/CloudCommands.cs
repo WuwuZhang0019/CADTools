@@ -159,6 +159,7 @@ namespace YCloud
                             if (cloud == null)
                                 continue;
 
+                            settings.DrawnDate = DateTime.Today;
                             bool requestedMark = settings.Mark;
                             Point3d? anchor = requestedMark
                                 ? PlaceMark(doc, cloud, corners, settings, Matrix3d.Identity, true, jig => status = Drag(jig))
@@ -330,6 +331,7 @@ namespace YCloud
             {
                 int[] corners = record.Corners;
                 CloudSettings previous = record.Settings;
+                settings.DrawnDate = previous.DrawnDate;
                 if ((previous.Minimum != settings.Minimum || previous.Maximum != settings.Maximum ||
                     previous.DrawingScale != settings.DrawingScale || previous.Calligraphy != settings.Calligraphy) &&
                     !RebuildOutline(cloud, record, settings, ref corners))

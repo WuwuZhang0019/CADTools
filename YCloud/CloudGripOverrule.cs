@@ -137,7 +137,7 @@ namespace YCloud
                 return null;
 
             Point3d? anchor = null;
-            if (record.MarkParts.Length == 3)
+            if (record.MarkParts.Length != 0)
             {
                 if (!record.TryReadMark(outline, tx, out _, out Polyline markFrame))
                     return null;

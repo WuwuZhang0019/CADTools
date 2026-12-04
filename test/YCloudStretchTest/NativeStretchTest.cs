@@ -61,6 +61,8 @@ namespace YCloudTests
             var oldTriangle = Read(db, triangle);
             var oldCopy = Read(db, copy);
             var oldRectangle = Read(db, rectangle);
+            if (oldTriangle.DateText != null || oldRectangle.DateText != "2026.12.4")
+                throw new InvalidOperationException("旧标注不应补填日期，新标注应包含绘制日期。");
             var originalUcs = ed.CurrentUserCoordinateSystem;
             using (var originalView = ed.GetCurrentView())
             {
@@ -83,7 +85,7 @@ namespace YCloudTests
                     Stretch(ed, 60, delta);
                     Check(oldRectangle, Read(db, rectangle), delta);
                     Check(oldTriangle, Read(db, triangle), delta);
-                    ed.WriteMessage("\nYUISTRETCHTEST PASS：原生 STRETCH 已移动两个标注，云线端、共享副本和混选直线核对通过。");
+                    ed.WriteMessage("\nYUISTRETCHTEST PASS：标注及日期已一同移动，云线端、共享副本和混选直线核对通过。");
                 }
                 finally
                 {
@@ -100,7 +102,8 @@ namespace YCloudTests
         private static ObjectId MakeDefinition(Database db, Transaction tx, bool legacy)
         {
             var settings = new CloudSettings { Height = 2, DrawingScale = 1, Style = "Standard",
-                Revision = "A1", RevisionSecondLine = legacy ? "" : "照明调整" };
+                Revision = "A1", RevisionSecondLine = legacy ? "" : "照明调整",
+                DrawnDate = legacy ? (DateTime?)null : new DateTime(2026, 12, 4) };
             using (var def = CloudRecord.CreateDefinition(db, tx))
             using (var cloud = new Polyline())
             {
@@ -110,7 +113,7 @@ namespace YCloudTests
                     throw new InvalidOperationException("测试云线轮廓无效。");
                 def.AppendEntity(cloud);
                 tx.AddNewlyCreatedDBObject(cloud, true);
-                var ids = new ObjectId[3];
+                var ids = new ObjectId[legacy ? 3 : 4];
                 if (legacy)
                 {
                     using (var frame = new Polyline(3))
@@ -155,6 +158,7 @@ namespace YCloudTests
         {
             internal Point3d[] Fixed, Moving;
             internal string Text, SecondLine;
+            internal string DateText;
         }
 
         private static Snapshot Read(Database db, ObjectId id)
@@ -167,14 +171,20 @@ namespace YCloudTests
                     throw new InvalidOperationException("拉伸前后云线和标注的关联应当有效。");
                 var text = tx.GetObject(record.MarkParts[2], OpenMode.ForRead);
                 var label = text is DBText single ? single.Position : ((MText)text).Location;
+                var labels = new[] { label, leader.EndPoint }.AsEnumerable();
+                var date = record.MarkParts.Length == 4
+                    ? (MText)tx.GetObject(record.MarkParts[3], OpenMode.ForRead) : null;
+                if (date != null)
+                    labels = labels.Concat(new[] { date.Location });
                 return new Snapshot
                 {
                     Fixed = Enumerable.Range(0, cloud.NumberOfVertices).Select(cloud.GetPoint3dAt)
                         .Concat(new[] { leader.StartPoint }).Select(p => p.TransformBy(reference.BlockTransform)).ToArray(),
                     Moving = Enumerable.Range(0, frame.NumberOfVertices).Select(frame.GetPoint3dAt)
-                        .Concat(new[] { label, leader.EndPoint }).Select(p => p.TransformBy(reference.BlockTransform)).ToArray(),
+                        .Concat(labels).Select(p => p.TransformBy(reference.BlockTransform)).ToArray(),
                     Text = text is DBText old ? old.TextString : ((MText)text).Contents,
-                    SecondLine = record.Settings.RevisionSecondLine
+                    SecondLine = record.Settings.RevisionSecondLine,
+                    DateText = date?.Contents
                 };
             }
         }
@@ -184,7 +194,7 @@ namespace YCloudTests
             bool Matches(Point3d[] a, Point3d[] b, Vector3d shift) =>
                 a.Length == b.Length && a.Select((point, i) => (point + shift).IsEqualTo(b[i])).All(same => same);
             if (!Matches(before.Fixed, after.Fixed, default) || !Matches(before.Moving, after.Moving, delta) ||
-                before.Text != after.Text || before.SecondLine != after.SecondLine)
+                before.Text != after.Text || before.SecondLine != after.SecondLine || before.DateText != after.DateText)
                 throw new InvalidOperationException("云线、引线端点或标注未满足框选位移。");
         }
     }
