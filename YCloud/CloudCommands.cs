@@ -350,6 +350,7 @@ namespace YCloud
                 {
                     // COPY 可以共享块定义，只替换选中的参照。
                     var writable = (BlockReference)tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
+                    writable.LayerId = RequireLayer(database, tx, settings.CloudLayer, true);
                     writable.BlockTableRecord = WriteDefinition(database, tx, cloud, corners, settings, anchor, record.Boundary);
                     CloudAttributes.Write(writable, settings, tx);
                     writable.RecordGraphicsModified(true);
@@ -465,7 +466,7 @@ namespace YCloud
             cloud.TransformBy(toLocal);
             ObjectId definition = WriteDefinition(database, tx, cloud, corners, settings,
                 anchor?.TransformBy(toLocal), boundary?.TransformBy(toLocal));
-            ObjectId referenceLayer = RequireLayer(database, tx, CloudSettings.ReferenceLayer, true);
+            ObjectId referenceLayer = RequireLayer(database, tx, settings.CloudLayer, true);
             AppendCloudReference(database, tx, spaceId, definition, insertionPoint, referenceLayer, settings);
         }
 
@@ -488,7 +489,8 @@ namespace YCloud
         {
             using (var definition = CloudRecord.CreateDefinition(database, tx))
             {
-                cloud.LayerId = RequireLayer(database, tx, settings.CloudLayer, true);
+                // 轮廓继承参照的批次层，不能再依赖上一次绘制或复制时的图层。
+                cloud.LayerId = database.LayerZero;
                 cloud.ColorIndex = 256;
                 definition.AppendEntity(cloud);
                 tx.AddNewlyCreatedDBObject(cloud, true);
@@ -542,7 +544,6 @@ namespace YCloud
                     using (var definition = CloudRecord.CreateDefinition(database, tx))
                     using (var members = new ObjectIdCollection(candidate.Members))
                     {
-                        ObjectId referenceLayer = RequireLayer(database, tx, CloudSettings.ReferenceLayer, true);
                         // 扫描已关闭。AssumeOwnershipOf 需要自己打开待移动的原始图元。
                         definition.AssumeOwnershipOf(members);
                         var toLocal = Matrix3d.Displacement(Point3d.Origin - candidate.Insertion);
@@ -556,6 +557,8 @@ namespace YCloud
                         var cloud = (Polyline)tx.GetObject(candidate.Members[0], OpenMode.ForWrite);
                         CloudRecord.PromoteLegacyOutline(cloud, tx);
                         CloudSettings settings = CloudRecord.ReadLooseOutline(cloud, tx).ReadCurrentSettings(cloud, tx);
+                        ObjectId referenceLayer = RequireLayer(database, tx, settings.CloudLayer, true);
+                        cloud.LayerId = database.LayerZero;
                         AppendCloudReference(database, tx, spaceId, definition.ObjectId, candidate.Insertion, referenceLayer, settings);
                         tx.Commit();
                     }

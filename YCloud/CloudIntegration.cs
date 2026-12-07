@@ -14,6 +14,7 @@ namespace YCloud
     {
         private static readonly EraseCloudWithMark EraseRule = new EraseCloudWithMark();
         private static readonly CloudGripOverrule GripRule = new CloudGripOverrule();
+        private static readonly CloudBatchVisibility BatchVisibility = new CloudBatchVisibility();
         private static Document pendingDocument;
         private static ObjectId pendingCloud;
         private readonly Dictionary<Document, CloudPropertyEvents> propertyEditors = new Dictionary<Document, CloudPropertyEvents>();
@@ -23,6 +24,7 @@ namespace YCloud
             Overrule.AddOverrule(RXObject.GetClass(typeof(Polyline)), EraseRule, false);
             Overrule.AddOverrule(RXObject.GetClass(typeof(BlockReference)), GripRule, false);
             CloudStretchOverrule.Register();
+            Overrule.AddOverrule(RXObject.GetClass(typeof(BlockReference)), BatchVisibility, false);
             Overrule.Overruling = true;
             foreach (Document document in CadApp.DocumentManager)
                 propertyEditors.Add(document, new CloudPropertyEvents(document));
@@ -44,6 +46,7 @@ namespace YCloud
             CadApp.DocumentManager.DocumentLockModeChanged -= OnLockModeChanged;
             CadApp.BeginDoubleClick -= OnDoubleClick;
             CloudStretchOverrule.Unregister();
+            Overrule.RemoveOverrule(RXObject.GetClass(typeof(BlockReference)), BatchVisibility);
             Overrule.RemoveOverrule(RXObject.GetClass(typeof(BlockReference)), GripRule);
             Overrule.RemoveOverrule(RXObject.GetClass(typeof(Polyline)), EraseRule);
         }

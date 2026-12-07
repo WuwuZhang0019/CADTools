@@ -48,13 +48,11 @@ namespace YCloud
                 return "请为云线和引线分别填写有效的图层名。";
             if (string.Equals(CloudLayer, MarkLayer, StringComparison.OrdinalIgnoreCase))
                 return "云线和引线需要使用不同的图层名，以便分别控制打印。";
-            if (IsContainerLayer(CloudLayer) || IsContainerLayer(MarkLayer))
-                return $"图层 0 和 {ReferenceLayer} 用于块参照及其图层继承，请另填云线和引线的图层名。";
+            if (CloudLayer == "0" || MarkLayer == "0" ||
+                string.Equals(MarkLayer, ReferenceLayer, StringComparison.OrdinalIgnoreCase))
+                return $"请使用非 0 的图层名，引线也不能使用旧版整体图层 {ReferenceLayer}。";
             return null;
         }
-
-        private static bool IsContainerLayer(string name) =>
-            name == "0" || string.Equals(name, ReferenceLayer, StringComparison.OrdinalIgnoreCase);
 
         private static bool InRange(double value) => value >= 0.001 && value <= Limit;
 

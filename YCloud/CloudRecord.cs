@@ -16,10 +16,12 @@ namespace YCloud
         private const string PendingMarkLayerKey = CloudNames.RecordPrefix + "MARK_LAYER_V1";
         private const string RevisionSecondLineKey = CloudNames.RecordPrefix + "REVISION_SECOND_LINE";
         private const string DrawnDateKey = CloudNames.RecordPrefix + "DRAWN_DATE";
+        internal const string BatchReferenceKey = CloudNames.RecordPrefix + "BATCH_REFERENCE";
         internal CloudSettings Settings { get; }
         internal int[] Corners { get; }
         internal ObjectId[] MarkParts { get; }
         internal CloudBoundary Boundary { get; }
+        private string referenceCloudLayer;
 
         internal CloudRecord(CloudSettings settings, int[] corners, ObjectId[] markParts, CloudBoundary boundary = null)
         {
@@ -68,6 +70,15 @@ namespace YCloud
                 if (record != null)
                 {
                     outline = candidate;
+                    // 旧版统一放在整体层，批次名在轮廓上。新版轮廓在 0 层，
+                    // 由当前参照决定批次，COPY 后在 CAD 图层下拉框换层也会生效。
+                    if (!reference.LayerId.IsNull && reference.LayerId.IsValid)
+                    {
+                        var batch = (LayerTableRecord)tx.GetObject(reference.LayerId, OpenMode.ForRead);
+                        bool oldContainer = batch.Name == "0" ||
+                            string.Equals(batch.Name, CloudSettings.ReferenceLayer, StringComparison.OrdinalIgnoreCase);
+                        record.referenceCloudLayer = candidate.Layer == "0" || !oldContainer ? batch.Name : candidate.Layer;
+                    }
                     return record;
                 }
             }
@@ -192,7 +203,7 @@ namespace YCloud
 
         private void ReadLayers(Polyline cloud, Transaction tx)
         {
-            Settings.CloudLayer = cloud.Layer;
+            Settings.CloudLayer = referenceCloudLayer ?? cloud.Layer;
             if (MarkParts.Length >= 3 && OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) is Line leader)
             {
                 Settings.MarkLayer = leader.Layer;
@@ -266,6 +277,15 @@ namespace YCloud
 
         internal static void LinkMarkPart(Entity entity, ObjectId cloud, Transaction tx) =>
             WriteValues(entity, ParentKey, tx, new[] { new TypedValue((int)DxfCode.SoftPointerId, cloud) });
+
+        internal static void MarkBatchReference(BlockReference reference, Transaction tx)
+        {
+            if (ReadValues(reference, BatchReferenceKey, tx) == null)
+            {
+                tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
+                WriteValues(reference, BatchReferenceKey, tx, new[] { new TypedValue((int)DxfCode.Int16, (short)1) });
+            }
+        }
 
         internal static Entity OwnedPart(ObjectId candidate, DBObject cloud, Transaction tx, OpenMode mode)
         {

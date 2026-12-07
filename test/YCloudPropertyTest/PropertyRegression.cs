@@ -80,13 +80,36 @@ namespace YCloud
                     Require(record.Settings.DrawnDate == drawnDate && date.Contents == "2026.12.4" &&
                         date.Layer == leader.Layer && date.Location.Y > frame.GeometricExtents.MaxPoint.Y,
                         "创建日期未保留在标注上方。");
-                    Require(cloud.Layer == "CLOUD-P" && leader.Layer == "CLOUD-Y" && frame.NumberOfVertices == 4, "框线或图层错误。");
+                    Require(copy.Layer == "CLOUD-P" && cloud.Layer == "0" && leader.Layer == "CLOUD-Y" &&
+                        frame.NumberOfVertices == 4, "框线或图层错误。");
                     Require(!((LayerTableRecord)tx.GetObject(leader.LayerId, OpenMode.ForRead)).IsPlottable, "引线图层应为不打印。");
                     Require(text.TextHeight == 45 && text.TextStyleId == styles["YCloudTestStyle"] &&
                         text.Contents.Contains("A2") && text.Contents.Contains(@"\P新增照明"), "实际标注与特性不一致。");
                     Require(record.Settings.Calligraphy && record.Settings.DrawingScale == 10 &&
                         !CloudAttributes.NeedsRefresh(copy, record.ReadCurrentSettings(cloud, tx), tx), "云线参数与属性不一致。");
                     Require(!CloudRecord.ReadSelection(original, tx, out _).Settings.Mark, "原云线被联动修改。");
+                    // 关闭或冻结第一批时仍可创建第二批，且不会自动开层或解冻。
+                    var firstLayer = (LayerTableRecord)tx.GetObject(original.LayerId, OpenMode.ForWrite);
+                    foreach (bool freeze in new[] { false, true })
+                    {
+                        firstLayer.IsOff = !freeze;
+                        firstLayer.IsFrozen = freeze;
+                        var batch = new CloudSettings { CloudLayer = freeze ? "BATCH-F" : "BATCH-OFF", Style = "Standard" };
+                        using (var next = MakeCloud(db, batch, Matrix3d.Identity, Point3d.Origin,
+                            new Point3d(2000, 1200, 0), out var nextCorners))
+                            InsertCloud(db, tx, db.CurrentSpaceId, next, nextCorners, batch, new Point3d(2800, 400, 0));
+                        var second = (BlockReference)tx.GetObject(space.Cast<ObjectId>().Last(), OpenMode.ForRead);
+                        var secondRecord = CloudRecord.ReadSelection(second, tx, out var nextOutline);
+                        Require(second.Layer == batch.CloudLayer && nextOutline.Layer == "0" &&
+                            secondRecord.TryReadMark(nextOutline, tx, out var nextLeader, out _) &&
+                            nextLeader.LayerId != firstLayer.ObjectId && firstLayer.IsOff == !freeze &&
+                            firstLayer.IsFrozen == freeze, "第二批云线依赖第一批图层或改变了第一批的开关。");
+                    }
+                    firstLayer.IsFrozen = false;
+                    copy.LayerId = RequireLayer(db, tx, "BATCH-MOVED", true);
+                    var moved = CloudRecord.ReadSelection(copy, tx, out var movedOutline);
+                    Require(moved.ReadCurrentSettings(movedOutline, tx).CloudLayer == "BATCH-MOVED" &&
+                        movedOutline.Layer == "0", "原生换层后轮廓仍依赖旧图层。");
                     var toggle = copy.AttributeCollection.Cast<ObjectId>().Select(id =>
                         (AttributeReference)tx.GetObject(id, OpenMode.ForWrite)).Single(a => a.Tag == "修改版次");
                     toggle.TextString = "否";

@@ -17,6 +17,7 @@ namespace YCloud
         private readonly Dictionary<ObjectId, HashSet<string>> pending = new Dictionary<ObjectId, HashSet<string>>();
         private readonly HashSet<ObjectId> refreshSelection = new HashSet<ObjectId>();
         private bool inspectSelection = true;
+        private bool redrawLayers;
         private bool busy;
         private bool undoing;
 
@@ -44,10 +45,17 @@ namespace YCloud
             document.CommandWillStart -= OnCommandStart;
             document.ImpliedSelectionChanged -= OnSelected;
             database.ObjectModified -= OnModified;
+            CloudBatchVisibility.Forget(database);
         }
 
         private void OnModified(object sender, ObjectEventArgs e)
         {
+            if (e.DBObject is LayerTableRecord layer && !layer.IsErased)
+            {
+                if (CloudBatchVisibility.VisibilityChanged(layer))
+                    redrawLayers = true;
+                return;
+            }
             if (busy || undoing || !(e.DBObject is AttributeReference field) || field.IsNewObject ||
                 field.IsErased || field.IsUndoing || field.IsCancelling || !CloudPropertyValues.IsCloudTag(field.Tag))
                 return;
@@ -93,11 +101,16 @@ namespace YCloud
 
         private void OnIdle(object sender, EventArgs e)
         {
-            if (busy || undoing || (!inspectSelection && refreshSelection.Count == 0 && pending.Count == 0) ||
+            if (busy || undoing || (!redrawLayers && !inspectSelection && refreshSelection.Count == 0 && pending.Count == 0) ||
                 document != CadApp.DocumentManager.MdiActiveDocument || !document.Editor.IsQuiescent)
                 return;
             try
             {
+                if (redrawLayers)
+                {
+                    redrawLayers = false;
+                    document.Editor.Regen();
+                }
                 if (inspectSelection)
                 {
                     inspectSelection = false;

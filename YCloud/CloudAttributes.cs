@@ -32,6 +32,7 @@ namespace YCloud
 
         internal static void Write(BlockReference reference, CloudSettings settings, Transaction tx)
         {
+            CloudRecord.MarkBatchReference(reference, tx);
             var block = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
             var definitions = new Dictionary<string, AttributeDefinition>();
             foreach (ObjectId id in block)
