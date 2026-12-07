@@ -70,8 +70,7 @@ namespace YCloud
                 if (record != null)
                 {
                     outline = candidate;
-                    // 旧版统一放在整体层，批次名在轮廓上。新版轮廓在 0 层，
-                    // 由当前参照决定批次，COPY 后在 CAD 图层下拉框换层也会生效。
+                    // 旧版有整体层和 0 层轮廓；新块的参照及轮廓都在实际批次层上。
                     if (!reference.LayerId.IsNull && reference.LayerId.IsValid)
                     {
                         var batch = (LayerTableRecord)tx.GetObject(reference.LayerId, OpenMode.ForRead);
@@ -260,8 +259,11 @@ namespace YCloud
             }
             // 还没有引线图元时保存预定图层，补放版次时可以恢复。
             if (MarkParts.Length == 0 && Settings.MarkLayer != CloudSettings.DefaultMarkLayer)
-                WriteValues(cloud, PendingMarkLayerKey, tx, new[] { new TypedValue((int)DxfCode.Text, Settings.MarkLayer) });
+                WritePendingMarkLayer(cloud, Settings.MarkLayer, tx);
         }
+
+        internal static void WritePendingMarkLayer(Polyline cloud, string name, Transaction tx) =>
+            WriteValues(cloud, PendingMarkLayerKey, tx, new[] { new TypedValue((int)DxfCode.Text, name) });
 
         internal static void PromoteLegacyOutline(Polyline cloud, Transaction tx)
         {
@@ -306,7 +308,7 @@ namespace YCloud
             return values?.Length == 1 ? values[0].Value as string : null;
         }
 
-        private static TypedValue[] ReadValues(DBObject owner, string name, Transaction tx)
+        internal static TypedValue[] ReadValues(DBObject owner, string name, Transaction tx)
         {
             if (owner.ExtensionDictionary.IsNull)
                 return null;
@@ -324,7 +326,7 @@ namespace YCloud
                 return data?.AsArray();
         }
 
-        private static void WriteValues(DBObject owner, string name, Transaction tx, TypedValue[] values)
+        internal static void WriteValues(DBObject owner, string name, Transaction tx, TypedValue[] values)
         {
             if (owner.ExtensionDictionary.IsNull)
                 owner.CreateExtensionDictionary();

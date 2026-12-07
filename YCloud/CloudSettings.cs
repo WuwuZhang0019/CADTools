@@ -13,11 +13,11 @@ namespace YCloud
         private const string RegistryValue = "RectangleSettingsV1";
         private const double AutomaticArcLength = 100;
         internal const double Limit = 100000;
-        internal const int LayerNameLimit = 255;
+        internal const int LayerNameLimit = CloudLayerNames.Limit;
         internal const int RevisionLineLimit = 64;
         internal const string ReferenceLayer = "DIM_MODI-YCLOUD";
-        internal const string DefaultCloudLayer = "DIM_MODI-P";
-        internal const string DefaultMarkLayer = "DIM_MODI-Y";
+        internal const string DefaultCloudLayer = CloudLayerNames.DefaultCloud;
+        internal const string DefaultMarkLayer = CloudLayerNames.DefaultMark;
         internal double Minimum = 5;
         internal double Maximum = 15;
         internal double Height = 20;

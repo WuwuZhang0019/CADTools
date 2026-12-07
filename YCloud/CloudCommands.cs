@@ -190,7 +190,7 @@ namespace YCloud
                                 editor.WriteMessage("\n已生成云线块，未放置版次。");
                                 break;
                             }
-                            editor.WriteMessage("\n已生成整体云线。");
+                            editor.WriteMessage($"\n已生成云线，轮廓层「{settings.CloudLayer}」，引线层「{settings.MarkLayer}」。");
                         }
                     }
                     if (!closed)
@@ -330,7 +330,8 @@ namespace YCloud
             using (Polyline cloud = CloudGeometry.CopyOutline(original))
             {
                 int[] corners = record.Corners;
-                CloudSettings previous = record.Settings;
+                CloudSettings previous = record.ReadCurrentSettings(original, tx);
+                CloudLayerPair.UseExistingDestination(previous, settings, database, tx);
                 settings.DrawnDate = previous.DrawnDate;
                 if ((previous.Minimum != settings.Minimum || previous.Maximum != settings.Maximum ||
                     previous.DrawingScale != settings.DrawingScale || previous.Calligraphy != settings.Calligraphy) &&
@@ -350,8 +351,9 @@ namespace YCloud
                 {
                     // COPY 可以共享块定义，只替换选中的参照。
                     var writable = (BlockReference)tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
-                    writable.LayerId = RequireLayer(database, tx, settings.CloudLayer, true);
-                    writable.BlockTableRecord = WriteDefinition(database, tx, cloud, corners, settings, anchor, record.Boundary);
+                    var pair = CloudLayerPair.Ensure(database, tx, settings);
+                    writable.LayerId = pair.Cloud;
+                    writable.BlockTableRecord = WriteDefinition(database, tx, cloud, corners, settings, pair, anchor, record.Boundary);
                     CloudAttributes.Write(writable, settings, tx);
                     writable.RecordGraphicsModified(true);
                 }
@@ -464,10 +466,10 @@ namespace YCloud
             Point3d insertionPoint = cloud.GetPoint3dAt(0);
             var toLocal = Matrix3d.Displacement(Point3d.Origin - insertionPoint);
             cloud.TransformBy(toLocal);
-            ObjectId definition = WriteDefinition(database, tx, cloud, corners, settings,
+            var pair = CloudLayerPair.Ensure(database, tx, settings);
+            ObjectId definition = WriteDefinition(database, tx, cloud, corners, settings, pair,
                 anchor?.TransformBy(toLocal), boundary?.TransformBy(toLocal));
-            ObjectId referenceLayer = RequireLayer(database, tx, settings.CloudLayer, true);
-            AppendCloudReference(database, tx, spaceId, definition, insertionPoint, referenceLayer, settings);
+            AppendCloudReference(database, tx, spaceId, definition, insertionPoint, pair.Cloud, settings);
         }
 
         private static void AppendCloudReference(Database database, Transaction tx, ObjectId spaceId,
@@ -485,17 +487,17 @@ namespace YCloud
         }
 
         private static ObjectId WriteDefinition(Database database, Transaction tx, Polyline cloud, int[] corners,
-            CloudSettings settings, Point3d? anchor, CloudBoundary boundary = null)
+            CloudSettings settings, CloudLayerPair pair, Point3d? anchor, CloudBoundary boundary = null)
         {
             using (var definition = CloudRecord.CreateDefinition(database, tx))
             {
-                // 轮廓继承参照的批次层，不能再依赖上一次绘制或复制时的图层。
-                cloud.LayerId = database.LayerZero;
+                // nentsel 可以直接命中块内轮廓；它和最外层参照必须返回同一实际批次层。
+                cloud.LayerId = pair.Cloud;
                 cloud.ColorIndex = 256;
                 definition.AppendEntity(cloud);
                 tx.AddNewlyCreatedDBObject(cloud, true);
                 ObjectId[] parts = anchor.HasValue
-                    ? WriteMark(database, tx, definition, cloud, corners, anchor.Value, settings)
+                    ? WriteMark(database, tx, definition, cloud, corners, anchor.Value, settings, pair.Mark)
                     : Array.Empty<ObjectId>();
                 new CloudRecord(settings, corners, parts, boundary).WriteBlockOutline(cloud, tx);
                 return definition.ObjectId;
@@ -557,9 +559,11 @@ namespace YCloud
                         var cloud = (Polyline)tx.GetObject(candidate.Members[0], OpenMode.ForWrite);
                         CloudRecord.PromoteLegacyOutline(cloud, tx);
                         CloudSettings settings = CloudRecord.ReadLooseOutline(cloud, tx).ReadCurrentSettings(cloud, tx);
-                        ObjectId referenceLayer = RequireLayer(database, tx, settings.CloudLayer, true);
-                        cloud.LayerId = database.LayerZero;
-                        AppendCloudReference(database, tx, spaceId, definition.ObjectId, candidate.Insertion, referenceLayer, settings);
+                        var pair = CloudLayerPair.Ensure(database, tx, settings);
+                        cloud.LayerId = pair.Cloud;
+                        foreach (var id in candidate.Members.Skip(1))
+                            ((Entity)tx.GetObject(id, OpenMode.ForWrite)).LayerId = pair.Mark;
+                        AppendCloudReference(database, tx, spaceId, definition.ObjectId, candidate.Insertion, pair.Cloud, settings);
                         tx.Commit();
                     }
                     upgraded++;
@@ -584,9 +588,8 @@ namespace YCloud
             ((LayerTableRecord)scan.GetObject(entity.LayerId, OpenMode.ForRead)).IsLocked;
 
         private static ObjectId[] WriteMark(Database database, Transaction tx, BlockTableRecord definition, Polyline cloud,
-            int[] corners, Point3d anchor, CloudSettings settings)
+            int[] corners, Point3d anchor, CloudSettings settings, ObjectId layer)
         {
-            ObjectId layer = RequireLayer(database, tx, settings.MarkLayer, false);
             using (var mark = new RevisionMark(database, cloud, corners, anchor, settings, ResolveStyle(database, tx, settings)))
             {
                 Entity[] entities = mark.Entities;
@@ -637,9 +640,9 @@ namespace YCloud
                 using (var tx = database.TransactionManager.StartOpenCloseTransaction())
                 {
                     var table = (LayerTable)tx.GetObject(database.LayerTableId, OpenMode.ForRead);
-                    FindLayer(tx, table, settings.CloudLayer, true);
-                    if (settings.Mark)
-                        FindLayer(tx, table, settings.MarkLayer, false);
+                    var names = CloudLayerPair.Plan(settings, table, tx);
+                    FindLayer(tx, table, names.Cloud, true);
+                    FindLayer(tx, table, names.Mark, false);
                 }
             }
             catch (Exception problem) when (problem is InvalidOperationException || problem is Autodesk.AutoCAD.Runtime.Exception)
@@ -649,7 +652,7 @@ namespace YCloud
             return null;
         }
 
-        private static LayerTableRecord FindLayer(Transaction tx, LayerTable table, string name, bool plot)
+        private static LayerTableRecord FindLayer(Transaction tx, LayerTable table, string name, bool plot, bool allowHidden = false)
         {
             if (!table.Has(name))
                 return null;
@@ -657,15 +660,15 @@ namespace YCloud
             var existing = (LayerTableRecord)tx.GetObject(table[name], OpenMode.ForRead);
             if (plot && !existing.IsPlottable)
                 throw new InvalidOperationException($"图层「{name}」已存在，所选用途需要可打印图层。请换用符合用途的图层名。");
-            if (existing.IsDependent || existing.IsLocked || existing.IsOff || existing.IsFrozen)
+            if (existing.IsDependent || existing.IsLocked || (!allowHidden && (existing.IsOff || existing.IsFrozen)))
                 throw new InvalidOperationException($"图层「{name}」当前不可用，请检查外部参照、可见和锁定设置。");
             return existing;
         }
 
-        private static ObjectId RequireLayer(Database database, Transaction tx, string name, bool plot)
+        internal static ObjectId RequireLayer(Database database, Transaction tx, string name, bool plot, bool allowHidden = false)
         {
             var table = (LayerTable)tx.GetObject(database.LayerTableId, OpenMode.ForRead);
-            LayerTableRecord existing = FindLayer(tx, table, name, plot);
+            LayerTableRecord existing = FindLayer(tx, table, name, plot, allowHidden);
             if (existing != null)
             {
                 if (!plot && existing.IsPlottable)

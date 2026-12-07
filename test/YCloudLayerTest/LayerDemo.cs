@@ -9,21 +9,29 @@ namespace YCloud
     public sealed partial class CloudCommands
     {
         // 在空图生成两个真实的插件块，保留图层的初始状态供手动开关和冻结。
-        [CommandMethod("YUILAYERDEMO", CommandFlags.Modal | CommandFlags.NoPaperSpace)]
+        [CommandMethod("YUILAYERDEMO2", CommandFlags.Modal | CommandFlags.NoPaperSpace)]
         public void DrawLayerDemo()
         {
             var doc = CadApp.DocumentManager.MdiActiveDocument;
             var db = doc.Database;
+            if (!CreateLayerDemo(db))
+            {
+                doc.Editor.WriteMessage("\n样例图层已存在，请在新建空图中运行。");
+                return;
+            }
+            doc.Editor.Command("_.ZOOM", "_Extents");
+            doc.Editor.WriteMessage("\n左边 12 月 1 日，右边 12 月 7 日。用 11 或 4 点任一侧的轮廓、引线或文字。");
+        }
+
+        private static bool CreateLayerDemo(Database db)
+        {
             using (var tx = db.TransactionManager.StartTransaction())
             {
                 string[] layers = { "DIM_MODI-Y20261201", "DIM_MODI-Y20261207" };
                 const string marks = "YUILAYERDEMO-MARK";
                 var table = (LayerTable)tx.GetObject(db.LayerTableId, OpenMode.ForRead);
                 if (table.Has(layers[0]) || table.Has(layers[1]) || table.Has(marks))
-                {
-                    doc.Editor.WriteMessage("\n样例图层已存在，请在新建空图中运行。");
-                    return;
-                }
+                    return false;
                 for (int i = 0; i < layers.Length; i++)
                 {
                     var settings = new CloudSettings {
@@ -40,7 +48,7 @@ namespace YCloud
                 }
                 tx.Commit();
             }
-            doc.Editor.WriteMessage("\n左边为 12 月 1 日，右边为 12 月 7 日。可分别关闭、冻结两批云线的图层。");
+            return true;
         }
     }
 }

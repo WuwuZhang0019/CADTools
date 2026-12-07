@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
 using static YCloud.CloudPropertyValues;
@@ -51,7 +52,7 @@ namespace YCloud
                     using (var added = new AttributeDefinition())
                     {
                         added.SetDatabaseDefaults(reference.Database);
-                        added.Layer = "0";
+                        added.LayerId = reference.LayerId;
                         added.Position = Point3d.Origin;
                         added.Height = 1;
                         added.Tag = tag;
@@ -72,6 +73,11 @@ namespace YCloud
                         tx.GetObject(attribute.ObjectId, OpenMode.ForWrite);
                         attribute.TextString = value;
                     }
+                    if (attribute.LayerId != reference.LayerId)
+                    {
+                        tx.GetObject(attribute.ObjectId, OpenMode.ForWrite);
+                        attribute.LayerId = reference.LayerId;
+                    }
                 }
                 else
                 {
@@ -79,6 +85,7 @@ namespace YCloud
                     using (var added = new AttributeReference())
                     {
                         added.SetAttributeFromBlock(definition, reference.BlockTransform);
+                        added.LayerId = reference.LayerId;
                         added.TextString = value;
                         reference.AttributeCollection.AppendAttribute(added);
                         tx.AddNewlyCreatedDBObject(added, true);
@@ -93,6 +100,7 @@ namespace YCloud
             if (record == null)
                 return false;
             CloudSettings current = record.ReadCurrentSettings(outline, tx);
+            bool moved = RebindMovedReference(reference, outline, record, current, tx);
             CloudSettings settings = current.Copy();
             bool changed = false;
             foreach (var field in Read(reference, tx))
@@ -104,7 +112,7 @@ namespace YCloud
             }
             if (!changed)
             {
-                if (!NeedsRefresh(reference, current, tx))
+                if (!moved && !NeedsRefresh(reference, current, tx))
                     return false;
                 Write(reference, current, tx);
                 return true;
@@ -121,9 +129,56 @@ namespace YCloud
                     throw new ArgumentException("文字样式须填写当前图中可用的样式名。");
             }
             bool refreshPalette = NeedsRefresh(reference, settings, tx);
+            if (moved) record = CloudRecord.ReadSelection(reference, tx, out outline);
             CloudCommands.ApplySettings(reference, outline, record, settings, tx,
                 (cloud, _) => DefaultAnchor(cloud, settings));
-            return refreshPalette;
+            return refreshPalette || moved;
+        }
+
+        private static bool RebindMovedReference(BlockReference reference, Polyline outline, CloudRecord record,
+            CloudSettings settings, Transaction tx)
+        {
+            if (reference.LayerId == outline.LayerId || reference.Layer == "0") return false;
+            var oldLayer = (LayerTableRecord)tx.GetObject(outline.LayerId, OpenMode.ForRead);
+            var oldPair = CloudLayerPair.Read(oldLayer, tx);
+            if (oldPair == null || oldPair.Cloud != oldLayer.ObjectId ||
+                CloudRecord.ReadValues(reference, CloudRecord.BatchReferenceKey, tx) == null) return false;
+            var target = (LayerTableRecord)tx.GetObject(reference.LayerId, OpenMode.ForRead);
+            if (target.IsDependent || target.IsLocked) return false;
+            var pair = CloudLayerPair.Read(target, tx);
+            if (pair == null)
+            {
+                settings.CloudLayer = target.IsPlottable ? target.Name : oldPair.Names.RequestedCloud;
+                settings.MarkLayer = target.IsPlottable ? oldPair.Names.RequestedMark : target.Name;
+                pair = CloudLayerPair.Ensure(reference.Database, tx, settings, target.ObjectId);
+            }
+            settings.CloudLayer = pair.Names.Cloud;
+            settings.MarkLayer = pair.Names.Mark;
+            // 原生 COPY 可以共享定义。只复制这一个参照的图元，并保留日期、已有拉伸位置及 Xrecord 引用。
+            var source = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
+            using (var copy = CloudRecord.CreateDefinition(reference.Database, tx))
+            using (var members = new ObjectIdCollection(source.Cast<ObjectId>().ToArray()))
+            using (var map = new IdMapping())
+            {
+                copy.Origin = source.Origin;
+                copy.Units = source.Units;
+                reference.Database.DeepCloneObjects(members, copy.ObjectId, map, false);
+                var copyOutline = (Polyline)tx.GetObject(map[outline.ObjectId].Value, OpenMode.ForWrite);
+                copyOutline.LayerId = pair.Cloud;
+                if (record.MarkParts.Length == 0)
+                    CloudRecord.WritePendingMarkLayer(copyOutline, settings.MarkLayer, tx);
+                foreach (ObjectId id in record.MarkParts)
+                    if (CloudRecord.OwnedPart(id, outline, tx, OpenMode.ForRead) != null)
+                        ((Entity)tx.GetObject(map[id].Value, OpenMode.ForWrite)).LayerId = pair.Mark;
+                foreach (ObjectId id in copy)
+                    if (id.ObjectClass.DxfName == "ATTDEF")
+                        ((Entity)tx.GetObject(id, OpenMode.ForWrite)).LayerId = pair.Cloud;
+                tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
+                reference.BlockTableRecord = copy.ObjectId;
+                reference.LayerId = pair.Cloud;
+                reference.RecordGraphicsModified(true);
+            }
+            return true;
         }
 
         private static Point3d DefaultAnchor(Polyline cloud, CloudSettings settings)

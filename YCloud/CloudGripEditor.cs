@@ -113,9 +113,10 @@ namespace YCloud
                         else
                         {
                             // 只替换当前参照的块定义，保持已经复制的云线独立。
-                            reference.LayerId = RequireLayer(database, tx, shape.Record.Settings.CloudLayer, true);
+                            var pair = CloudLayerPair.Ensure(database, tx, shape.Record.Settings);
+                            reference.LayerId = pair.Cloud;
                             reference.BlockTableRecord = WriteDefinition(database, tx, preview, corners,
-                                shape.Record.Settings, finalAnchor, boundary);
+                                shape.Record.Settings, pair, finalAnchor, boundary);
                             CloudAttributes.Write(reference, shape.Record.Settings, tx);
                         }
                         tx.Commit();

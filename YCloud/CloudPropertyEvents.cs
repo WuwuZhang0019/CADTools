@@ -17,7 +17,8 @@ namespace YCloud
         private readonly Dictionary<ObjectId, HashSet<string>> pending = new Dictionary<ObjectId, HashSet<string>>();
         private readonly HashSet<ObjectId> refreshSelection = new HashSet<ObjectId>();
         private bool inspectSelection = true;
-        private bool redrawLayers;
+        private readonly Dictionary<ObjectId, ObjectId> originalLayers = new Dictionary<ObjectId, ObjectId>();
+        private readonly CloudLayerChanges layers;
         private bool busy;
         private bool undoing;
 
@@ -25,7 +26,14 @@ namespace YCloud
         {
             this.document = document;
             database = document.Database;
+            layers = new CloudLayerChanges(database);
+            database.ObjectOpenedForModify += OnOpenedForModify;
             database.ObjectModified += OnModified;
+            document.Editor.PromptingForEntity += BeforePick;
+            document.Editor.PromptingForNestedEntity += BeforePick;
+            document.Editor.PromptingForSelection += BeforePick;
+            document.Editor.PromptingForPoint += BeforePick;
+            document.LispEnded += BeforePick;
             document.ImpliedSelectionChanged += OnSelected;
             document.CommandWillStart += OnCommandStart;
             document.CommandEnded += OnCommandEnd;
@@ -45,16 +53,54 @@ namespace YCloud
             document.CommandWillStart -= OnCommandStart;
             document.ImpliedSelectionChanged -= OnSelected;
             database.ObjectModified -= OnModified;
-            CloudBatchVisibility.Forget(database);
+            database.ObjectOpenedForModify -= OnOpenedForModify;
+            document.Editor.PromptingForEntity -= BeforePick;
+            document.Editor.PromptingForNestedEntity -= BeforePick;
+            document.Editor.PromptingForSelection -= BeforePick;
+            document.Editor.PromptingForPoint -= BeforePick;
+            document.LispEnded -= BeforePick;
+            layers.Dispose();
+        }
+
+        // 11 可以连续点选。在下一次拾取前应用本批的另一层，不等到整个命令退出。
+        private void BeforePick(object sender, EventArgs e) => FlushLayers();
+
+        private void FlushLayers()
+        {
+            if (!layers.Pending || undoing || document != CadApp.DocumentManager.MdiActiveDocument) return;
+            try
+            {
+                if (layers.Flush())
+                {
+                    document.Editor.ApplyCurDwgLayerTableChanges();
+                    document.Editor.UpdateScreen();
+                    if (layers.CurrentLayerPreventedFreeze)
+                        document.Editor.WriteMessage("\n这批云线包含当前图层，请先切换到其他图层，再冻结这一批。");
+                }
+            }
+            catch (CadException e) when (TemporarilyBusy(e)) { /* 下一次安全的写入时机重试。 */ }
+            catch (CadException error)
+            {
+                layers.DiscardPending();
+                document.Editor.WriteMessage($"\n未能同步云线图层。{error.Message}");
+            }
+        }
+
+        private void OnOpenedForModify(object sender, ObjectEventArgs e)
+        {
+            if (!busy && !undoing && e.DBObject is BlockReference block && !block.IsNewObject && !block.IsErased &&
+                !block.ExtensionDictionary.IsNull)
+                originalLayers[block.ObjectId] = block.LayerId;
         }
 
         private void OnModified(object sender, ObjectEventArgs e)
         {
-            if (e.DBObject is LayerTableRecord layer && !layer.IsErased)
+            if (e.DBObject is BlockReference block && originalLayers.TryGetValue(block.ObjectId, out ObjectId old))
             {
-                if (CloudBatchVisibility.VisibilityChanged(layer))
-                    redrawLayers = true;
-                return;
+                originalLayers.Remove(block.ObjectId);
+                if (!busy && !undoing && !block.IsErased && !block.IsUndoing && !block.IsCancelling &&
+                    old != block.LayerId && !pending.ContainsKey(block.ObjectId))
+                    pending.Add(block.ObjectId, new HashSet<string>());
             }
             if (busy || undoing || !(e.DBObject is AttributeReference field) || field.IsNewObject ||
                 field.IsErased || field.IsUndoing || field.IsCancelling || !CloudPropertyValues.IsCloudTag(field.Tag))
@@ -78,14 +124,14 @@ namespace YCloud
         {
             Flush();
             if (IsUndo(e.GlobalCommandName))
-                undoing = true;
+                layers.Suspended = undoing = true;
         }
 
         private void OnCommandEnd(object sender, CommandEventArgs e)
         {
             if (IsUndo(e.GlobalCommandName))
             {
-                undoing = false;
+                layers.Suspended = undoing = false;
                 return;
             }
             Flush();
@@ -101,22 +147,24 @@ namespace YCloud
 
         private void OnIdle(object sender, EventArgs e)
         {
-            if (busy || undoing || (!redrawLayers && !inspectSelection && refreshSelection.Count == 0 && pending.Count == 0) ||
-                document != CadApp.DocumentManager.MdiActiveDocument || !document.Editor.IsQuiescent)
+            if (busy || undoing || (!layers.Pending && !inspectSelection && refreshSelection.Count == 0 && pending.Count == 0) ||
+                document != CadApp.DocumentManager.MdiActiveDocument)
                 return;
             try
             {
-                if (redrawLayers)
+                if (!document.Editor.IsQuiescent)
                 {
-                    redrawLayers = false;
-                    document.Editor.Regen();
+                    // 兼容用 grread 连续取点且不发标准拾取事件的关层工具。
+                    if (layers.Pending)
+                        using (document.LockDocument()) FlushLayers();
+                    return;
                 }
                 if (inspectSelection)
                 {
                     inspectSelection = false;
                     InspectSelectedClouds();
                 }
-                if (pending.Count != 0)
+                if (pending.Count != 0 || layers.Pending)
                 {
                     using (document.LockDocument())
                         Flush();
@@ -181,6 +229,7 @@ namespace YCloud
 
         private void Flush()
         {
+            FlushLayers();
             if (busy || undoing || pending.Count == 0)
                 return;
             busy = true;
