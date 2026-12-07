@@ -10,6 +10,9 @@ namespace YCloud
 {
     internal sealed class CloudStretchOverrule : GripOverrule
     {
+        internal CloudStretchOverrule() => SetCustomFilter();
+        public override bool IsApplicable(Autodesk.AutoCAD.Runtime.RXObject subject) => CloudRecord.HandlesGrips(subject);
+
         private static readonly CloudStretchOverrule Stretch = new CloudStretchOverrule();
         private static readonly CloudStretchPreview Preview = new CloudStretchPreview();
         private static readonly HashSet<Database> failures = new HashSet<Database>();

@@ -53,7 +53,7 @@ namespace YCloud
 
         public override bool IsApplicable(RXObject subject)
         {
-            try { return subject is BlockReference block && block.ObjectId.IsNull && !block.BlockTableRecord.IsNull; }
+            try { return subject is BlockReference block && block.ObjectId.IsNull && !block.BlockTableRecord.IsNull && !block.IsDynamicBlock; }
             catch (System.Exception e) when (StretchDiagnostics.Catchable(e))
             {
                 StretchDiagnostics.Log("preview-filter", e);

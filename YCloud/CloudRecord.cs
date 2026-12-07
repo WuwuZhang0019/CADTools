@@ -48,6 +48,22 @@ namespace YCloud
             }
         }
 
+        // 在 CAD 分派夹点回调前筛选，保留动态块自身的可见性和查找夹点。
+        internal static bool HandlesGrips(Autodesk.AutoCAD.Runtime.RXObject subject)
+        {
+            try
+            {
+                if (!(subject is BlockReference block) || block.BlockTableRecord.IsNull || block.IsDynamicBlock)
+                    return false;
+                using (var tx = block.BlockTableRecord.Database.TransactionManager.StartOpenCloseTransaction())
+                    return ReadSelection(block, tx, out _, readReferenceLayer: false) != null;
+            }
+            catch (System.Exception e) when (StretchDiagnostics.Catchable(e))
+            {
+                return false;
+            }
+        }
+
         internal static CloudRecord ReadSelection(Entity selected, Transaction tx, out Polyline outline,
             bool readReferenceLayer = true)
         {

@@ -59,6 +59,9 @@ internal static class Program
         var preview = new CloudStretchPreview();
         var f = new Fixture();
         var other = new Fixture();
+        var dynamicBlock = f.Clone();
+        dynamicBlock.IsDynamicBlock = true;
+        Require(!preview.IsApplicable(dynamicBlock), "动态块不应进入云线预览");
         var a = f.Clone();
         var b = f.Clone(100, true);
         var otherBlock = other.Clone();

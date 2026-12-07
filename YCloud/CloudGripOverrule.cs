@@ -9,6 +9,9 @@ namespace YCloud
 {
     internal sealed class CloudGripOverrule : GripOverrule
     {
+        internal CloudGripOverrule() => SetCustomFilter();
+        public override bool IsApplicable(Autodesk.AutoCAD.Runtime.RXObject subject) => CloudRecord.HandlesGrips(subject);
+
         internal const string EditCommandName = CloudNames.Grip;
         private static GripEditRequest pending;
 

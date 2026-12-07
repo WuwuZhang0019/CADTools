@@ -74,7 +74,7 @@ namespace Autodesk.AutoCAD.DatabaseServices
         public int LayerId, EntityColor;
         internal Point3d Position;
     }
-    public sealed class BlockReference : Entity { public ObjectId BlockTableRecord; public Matrix3d BlockTransform; }
+    public sealed class BlockReference : Entity { public bool IsDynamicBlock { get; set; } public ObjectId BlockTableRecord; public Matrix3d BlockTransform; }
     public sealed class Line : Entity { public Point3d StartPoint, EndPoint; public Vector3d Normal; }
 }
 
