@@ -21,6 +21,7 @@ namespace YCloud
         private readonly CloudLayerChanges layers;
         private bool busy;
         private bool undoing;
+        private int stretchDepth;
 
         internal CloudPropertyEvents(Document document)
         {
@@ -67,7 +68,7 @@ namespace YCloud
 
         private void FlushLayers()
         {
-            if (!layers.Pending || undoing || document != CadApp.DocumentManager.MdiActiveDocument) return;
+            if (stretchDepth != 0 || !layers.Pending || undoing || document != CadApp.DocumentManager.MdiActiveDocument) return;
             try
             {
                 if (layers.Flush())
@@ -88,6 +89,7 @@ namespace YCloud
 
         private void OnOpenedForModify(object sender, ObjectEventArgs e)
         {
+            if (stretchDepth != 0) return;
             if (!busy && !undoing && e.DBObject is BlockReference block && !block.IsNewObject && !block.IsErased &&
                 !block.ExtensionDictionary.IsNull)
                 originalLayers[block.ObjectId] = block.LayerId;
@@ -95,6 +97,8 @@ namespace YCloud
 
         private void OnModified(object sender, ObjectEventArgs e)
         {
+            // STRETCH 只移动几何。不要在它关闭块和隐藏属性的写通知里读取或重建属性。
+            if (stretchDepth != 0) return;
             if (e.DBObject is BlockReference block && originalLayers.TryGetValue(block.ObjectId, out ObjectId old))
             {
                 originalLayers.Remove(block.ObjectId);
@@ -122,6 +126,11 @@ namespace YCloud
 
         private void OnCommandStart(object sender, CommandEventArgs e)
         {
+            if (CloudStretchOverrule.IsStretch(e.GlobalCommandName))
+            {
+                stretchDepth++;
+                return;
+            }
             Flush();
             if (IsUndo(e.GlobalCommandName))
                 layers.Suspended = undoing = true;
@@ -129,6 +138,12 @@ namespace YCloud
 
         private void OnCommandEnd(object sender, CommandEventArgs e)
         {
+            if (CloudStretchOverrule.IsStretch(e.GlobalCommandName))
+            {
+                if (stretchDepth > 0) stretchDepth--;
+                // 原生拖动正在退出。让已有的 Idle/解锁处理在安全时机同步属性。
+                return;
+            }
             if (IsUndo(e.GlobalCommandName))
             {
                 layers.Suspended = undoing = false;
@@ -147,7 +162,7 @@ namespace YCloud
 
         private void OnIdle(object sender, EventArgs e)
         {
-            if (busy || undoing || (!layers.Pending && !inspectSelection && refreshSelection.Count == 0 && pending.Count == 0) ||
+            if (stretchDepth != 0 || busy || undoing || (!layers.Pending && !inspectSelection && refreshSelection.Count == 0 && pending.Count == 0) ||
                 document != CadApp.DocumentManager.MdiActiveDocument)
                 return;
             try
@@ -229,6 +244,7 @@ namespace YCloud
 
         private void Flush()
         {
+            if (stretchDepth != 0) return;
             FlushLayers();
             if (busy || undoing || pending.Count == 0)
                 return;

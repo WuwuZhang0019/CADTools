@@ -48,7 +48,8 @@ namespace YCloud
             }
         }
 
-        internal static CloudRecord ReadSelection(Entity selected, Transaction tx, out Polyline outline)
+        internal static CloudRecord ReadSelection(Entity selected, Transaction tx, out Polyline outline,
+            bool readReferenceLayer = true)
         {
             outline = selected as Polyline;
             if (outline != null)
@@ -71,7 +72,7 @@ namespace YCloud
                 {
                     outline = candidate;
                     // 旧版有整体层和 0 层轮廓；新块的参照及轮廓都在实际批次层上。
-                    if (!reference.LayerId.IsNull && reference.LayerId.IsValid)
+                    if (readReferenceLayer && !reference.LayerId.IsNull && reference.LayerId.IsValid)
                     {
                         var batch = (LayerTableRecord)tx.GetObject(reference.LayerId, OpenMode.ForRead);
                         bool oldContainer = batch.Name == "0" ||

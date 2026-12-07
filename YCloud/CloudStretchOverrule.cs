@@ -1,8 +1,10 @@
 using System.Collections.Generic;
 using System.Linq;
+using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
 using Autodesk.AutoCAD.Runtime;
+using CadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
 namespace YCloud
 {
@@ -10,97 +12,187 @@ namespace YCloud
     {
         private static readonly CloudStretchOverrule Stretch = new CloudStretchOverrule();
         private static readonly CloudStretchPreview Preview = new CloudStretchPreview();
+        private static readonly HashSet<Database> failures = new HashSet<Database>();
 
         internal static void Register()
         {
             RXClass type = RXObject.GetClass(typeof(BlockReference));
             AddOverrule(type, Stretch, false);
             AddOverrule(type, Preview, false);
+            foreach (Document doc in CadApp.DocumentManager) Listen(doc);
+            CadApp.DocumentManager.DocumentCreated += Created;
+            CadApp.DocumentManager.DocumentToBeDestroyed += Closing;
         }
 
         internal static void Unregister()
         {
+            CadApp.DocumentManager.DocumentCreated -= Created;
+            CadApp.DocumentManager.DocumentToBeDestroyed -= Closing;
+            foreach (Document doc in CadApp.DocumentManager) Stop(doc);
             RXClass type = RXObject.GetClass(typeof(BlockReference));
             RemoveOverrule(type, Preview);
             RemoveOverrule(type, Stretch);
             Preview.Clear();
         }
 
+        internal static bool IsStretch(string name) =>
+            string.Equals(name, "STRETCH", System.StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "GRIP_STRETCH", System.StringComparison.OrdinalIgnoreCase);
+
+        private static void Created(object sender, DocumentCollectionEventArgs e) => Listen(e.Document);
+        private static void Closing(object sender, DocumentCollectionEventArgs e) => Stop(e.Document);
+        private static void Listen(Document doc)
+        {
+#if YCLOUD_STRETCH_FIX_TEST
+            doc.CommandWillStart += StartTrace;
+#endif
+            doc.CommandEnded += End;
+            doc.CommandCancelled += End;
+            doc.CommandFailed += End;
+        }
+
+        private static void Stop(Document doc)
+        {
+#if YCLOUD_STRETCH_FIX_TEST
+            doc.CommandWillStart -= StartTrace;
+            StretchDiagnostics.End(doc.Database);
+#endif
+            doc.CommandEnded -= End;
+            doc.CommandCancelled -= End;
+            doc.CommandFailed -= End;
+            Preview.Clear(doc.Database);
+            failures.Remove(doc.Database);
+        }
+
+#if YCLOUD_STRETCH_FIX_TEST
+        private static void StartTrace(object sender, CommandEventArgs e)
+        {
+            if (sender is Document doc && IsStretch(e.GlobalCommandName))
+                StretchDiagnostics.Begin(doc.Database);
+        }
+#endif
+
+        private static void End(object sender, CommandEventArgs e)
+        {
+            if (sender is Document doc && IsStretch(e.GlobalCommandName))
+            {
+                Preview.Clear(doc.Database);
+                StretchDiagnostics.End(doc.Database);
+                if (failures.Remove(doc.Database))
+                    doc.Editor.WriteMessage("\n有云线标注未能完成拉伸，详情见 %TEMP%\\YCloud-STRETCH.log。");
+            }
+        }
+
         public override void GetStretchPoints(Entity entity, Point3dCollection points)
         {
-            if (entity is BlockReference reference && !reference.BlockTableRecord.IsNull)
+            bool recognized = false;
+            try
             {
+                if (entity is BlockReference reference && !reference.BlockTableRecord.IsNull)
                 using (var tx = reference.BlockTableRecord.Database.TransactionManager.StartOpenCloseTransaction())
                 {
-                    if (ReadMark(reference, tx, out Line leader, out Polyline frame) != null)
+                    if (ReadMark(reference, tx, ref recognized, out _, out Line leader, out Polyline frame) != null)
                     {
                         // 第 0 点保留块插入点的移动行为。其余点都控制同一个刚性标注。
                         Matrix3d toWorld = reference.BlockTransform;
-                        points.Add(reference.Position);
-                        points.Add(RevisionMark.GetAnchor(frame).TransformBy(toWorld));
-                        points.Add(leader.EndPoint.TransformBy(toWorld));
-                        for (int i = 0; i < frame.NumberOfVertices; i++)
-                            points.Add(frame.GetPoint3dAt(i).TransformBy(toWorld));
+                        StretchDiagnostics.Phase(reference.BlockTableRecord.Database, "stretch-points");
+                        var result = new List<Point3d> { reference.Position, RevisionMark.GetAnchor(frame).TransformBy(toWorld),
+                            leader.EndPoint.TransformBy(toWorld) };
+                        for (int i = 0; i < frame.NumberOfVertices; i++) result.Add(frame.GetPoint3dAt(i).TransformBy(toWorld));
+                        foreach (var p in result) points.Add(p);
                         return;
                     }
                 }
+            }
+            catch (System.Exception e) when (StretchDiagnostics.Catchable(e))
+            {
+                StretchDiagnostics.Log("get-points", e);
+                if (recognized) return;
             }
             base.GetStretchPoints(entity, points);
         }
 
         public override void MoveStretchPointsAt(Entity entity, IntegerCollection indices, Vector3d offset)
         {
-            if (entity is BlockReference reference && !reference.BlockTableRecord.IsNull &&
-                TryStretch(reference, indices, offset))
-                return;
+            bool recognized = false;
+            Database db = null;
+            bool preview = true;
+            try
+            {
+                if (entity is BlockReference reference && !reference.BlockTableRecord.IsNull)
+                {
+                    db = reference.BlockTableRecord.Database;
+                    preview = reference.ObjectId.IsNull;
+                    if (TryStretch(reference, db, preview, indices, offset, ref recognized)) return;
+                }
+            }
+            catch (System.Exception e) when (StretchDiagnostics.Catchable(e))
+            {
+                StretchDiagnostics.Log(preview ? "preview-move" : "commit-move", e);
+                if (recognized)
+                {
+                    if (!preview && db != null) failures.Add(db);
+                    return; // 自定义标注点索引不交给原生块处理。
+                }
+            }
             base.MoveStretchPointsAt(entity, indices, offset);
         }
 
-        private static CloudRecord ReadMark(BlockReference reference, Transaction tx, out Line leader, out Polyline frame)
+        private static CloudRecord ReadMark(BlockReference reference, Transaction tx, ref bool recognized, out Polyline cloud,
+            out Line leader, out Polyline frame)
         {
             leader = null;
             frame = null;
-            try
-            {
-                var record = CloudRecord.ReadSelection(reference, tx, out Polyline cloud);
-                if (record != null && record.TryReadMark(cloud, tx, out leader, out frame))
-                    return record;
-            }
-            catch (Autodesk.AutoCAD.Runtime.Exception)
-            {
-                // 未能读取块或关联数据时，让 CAD 使用该块原有的拉伸行为。
-            }
-            return null;
+            var record = CloudRecord.ReadSelection(reference, tx, out cloud, readReferenceLayer: false);
+            recognized = record != null && record.MarkParts.Length >= 3;
+            return recognized && record.TryReadMark(cloud, tx, out leader, out frame) ? record : null;
         }
 
-        private static bool TryStretch(BlockReference reference, IntegerCollection indices, Vector3d offset)
+        private static bool TryStretch(BlockReference reference, Database database, bool preview,
+            IntegerCollection indices, Vector3d offset, ref bool recognized)
         {
             // 拖动用的临时块没有 ObjectId，但仍然引用原图中的块定义。
-            Database database = reference.BlockTableRecord.Database;
-            bool preview = reference.ObjectId.IsNull;
             using (var tx = preview ? database.TransactionManager.StartOpenCloseTransaction()
                                     : database.TransactionManager.StartTransaction())
             {
-                var record = ReadMark(reference, tx, out _, out Polyline frame);
-                if (record == null || indices.Count == 0 || offset.Length == 0)
+                var record = ReadMark(reference, tx, ref recognized, out var cloud, out _, out Polyline frame);
+                if (record == null)
                 {
+                    if (recognized && indices.Cast<int>().Any(i => i > 0))
+                        throw new System.InvalidOperationException("云线标注关联不完整，无法移动选中的标注点。");
                     tx.Commit();
-                    return record != null;
+                    return false;
+                }
+                if (indices.Count == 0 || offset.Length == 0)
+                {
+                    if (preview) Preview.Remove(reference);
+                    tx.Commit();
+                    return true;
                 }
                 if (indices.Contains(0))
                 {
+                    if (preview) Preview.Remove(reference);
                     reference.TransformBy(Matrix3d.Displacement(offset));
                 }
                 else if (indices.Cast<int>().Any(i => i > 0 && i < 3 + frame.NumberOfVertices))
                 {
                     Vector3d localOffset = offset.TransformBy(reference.BlockTransform.Inverse());
-                    var source = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
                     if (preview)
-                        Preview.Move(reference, source, tx, record.MarkParts, localOffset);
+                    {
+                        Preview.Set(reference, cloud.ObjectId, record.MarkParts, localOffset);
+                        StretchDiagnostics.Phase(database, "preview-sample");
+                    }
                     else
+                    {
+                        StretchDiagnostics.Phase(database, "commit-begin");
+                        if (!reference.IsWriteEnabled)
+                            reference = (BlockReference)tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
+                        var source = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
                         StretchDefinition(reference, source, tx, record.MarkParts, localOffset);
+                    }
                 }
                 tx.Commit();
+                if (!preview) StretchDiagnostics.Phase(database, "commit-complete");
                 return true;
             }
         }
@@ -111,7 +203,7 @@ namespace YCloud
             // 单个参照直接移动已有的标注图元。
             if (IsOnlyReference(source, reference.ObjectId))
             {
-                MoveMark(tx, mark, offset);
+                MoveMark(tx, source.ObjectId, mark, offset);
                 reference.RecordGraphicsModified(true);
                 return;
             }
@@ -125,7 +217,7 @@ namespace YCloud
                 target.Origin = source.Origin;
                 target.Units = source.Units;
                 database.DeepCloneObjects(members, target.ObjectId, mapping, false);
-                MoveMark(tx, mark.Select(id => mapping[id].Value).ToArray(), offset);
+                MoveMark(tx, target.ObjectId, mark.Select(id => mapping[id].Value).ToArray(), offset);
                 reference.BlockTableRecord = target.ObjectId;
             }
         }
@@ -149,21 +241,16 @@ namespace YCloud
             }
         }
 
-        private static void MoveMark(Transaction tx, ObjectId[] mark, Vector3d offset)
+        private static void MoveMark(Transaction tx, ObjectId owner, ObjectId[] mark, Vector3d offset)
         {
-            var leader = (Line)tx.GetObject(mark[0], OpenMode.ForWrite);
-            var frame = (Polyline)tx.GetObject(mark[1], OpenMode.ForWrite);
-            var labels = mark.Skip(2).Select(id => (Entity)tx.GetObject(id, OpenMode.ForWrite));
-            MoveMark(leader, frame, labels, offset);
-        }
-
-        internal static void MoveMark(Line leader, Polyline frame, IEnumerable<Entity> labels,
-            Vector3d offset)
-        {
+            var parts = mark.Select(id => tx.GetObject(id, OpenMode.ForWrite) as Entity).ToArray();
+            if (parts.Any(p => p == null || p.OwnerId != owner) || !(parts[0] is Line leader) ||
+                !(parts[1] is Polyline frame) || parts.Skip(2).Any(p => !(p is DBText || p is MText)))
+                throw new System.InvalidOperationException("标注图元不完整，已取消本次云线修改。");
             Matrix3d move = Matrix3d.Displacement(offset);
             leader.EndPoint += offset;
             frame.TransformBy(move);
-            foreach (Entity label in labels)
+            foreach (Entity label in parts.Skip(2))
                 label.TransformBy(move);
         }
     }

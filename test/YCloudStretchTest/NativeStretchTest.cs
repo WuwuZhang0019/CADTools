@@ -7,14 +7,22 @@ using Autodesk.AutoCAD.Runtime;
 using CadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 using YCloud;
 
+#if !YCLOUD_STRETCH_FIX_TEST
 [assembly: ExtensionApplication(typeof(YCloudTests.NativeStretchTest))]
+#endif
 [assembly: CommandClass(typeof(YCloudTests.NativeStretchTest))]
 
 namespace YCloudTests
 {
-    // 2026-12-01：在旧版 YUI 旁边 NETLOAD。自动回归命令仅在空白模型空间生成样例。
+    // 2026-12-07：自动回归命令仅在空白模型空间生成样例。
+#if YCLOUD_STRETCH_FIX_TEST
+    public sealed class NativeStretchTest
+    {
+        private const string CheckCommand = "YUISAFECHECK";
+#else
     public sealed class NativeStretchTest : IExtensionApplication
     {
+        private const string CheckCommand = "YUISTRETCHTEST";
         public void Initialize()
         {
             CloudStretchOverrule.Register();
@@ -22,8 +30,9 @@ namespace YCloudTests
         }
 
         public void Terminate() => CloudStretchOverrule.Unregister();
+#endif
 
-        [CommandMethod("YUISTRETCHTEST", CommandFlags.Modal | CommandFlags.NoPaperSpace)]
+        [CommandMethod(CheckCommand, CommandFlags.Modal | CommandFlags.NoPaperSpace)]
         public void Run()
         {
             var doc = CadApp.DocumentManager.MdiActiveDocument;
@@ -33,7 +42,7 @@ namespace YCloudTests
             }
             catch (System.Exception error)
             {
-                doc.Editor.WriteMessage($"\nYUISTRETCHTEST FAIL：{error.Message}");
+                doc.Editor.WriteMessage($"\n{CheckCommand} FAIL：{error.Message}");
             }
         }
 
@@ -45,7 +54,7 @@ namespace YCloudTests
                 var space = (BlockTableRecord)tx.GetObject(db.CurrentSpaceId, OpenMode.ForRead);
                 if (space.Cast<ObjectId>().Any())
                 {
-                    ed.WriteMessage("\n自动回归请使用空白模型空间。要测试已有云线，可在当前图纸直接使用 STRETCH。");
+                    ed.WriteMessage("\n自动回归请使用空白模型空间。");
                     return;
                 }
                 space = (BlockTableRecord)tx.GetObject(db.CurrentSpaceId, OpenMode.ForWrite);
@@ -85,7 +94,14 @@ namespace YCloudTests
                     Stretch(ed, 60, delta);
                     Check(oldRectangle, Read(db, rectangle), delta);
                     Check(oldTriangle, Read(db, triangle), delta);
-                    ed.WriteMessage("\nYUISTRETCHTEST PASS：标注及日期已一同移动，云线端、共享副本和混选直线核对通过。");
+                    // 框住三条引线的文字端，包含共享过块定义的参照，避开所有云线端。
+                    var again = new Vector3d(-3, 2, 0);
+                    ed.Command("_.STRETCH", "_C", "_non", new Point3d(59, 77, 0), "_non", new Point3d(29, -8, 0),
+                        "", "_non", Point3d.Origin, "_non", Point3d.Origin + again);
+                    Check(oldTriangle, Read(db, triangle), delta + again);
+                    Check(oldCopy, Read(db, copy), again);
+                    Check(oldRectangle, Read(db, rectangle), delta + again);
+                    ed.WriteMessage($"\n{CheckCommand} PASS：单个及多个标注、日期、云线端、COPY 副本和混选直线核对通过。");
                 }
                 finally
                 {
