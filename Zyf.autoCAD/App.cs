@@ -20,8 +20,8 @@ namespace ZYF.autoCAD
 {
     public class App : IExtensionApplication
     {
-        private const string UpgradeCloudMenuName = "15 升级云线(YUI)";
-        private const string BlockLinkMenuName = "18 图块连线(" + MyCommand.BlockLinkCommandName + ")";
+        private const string UpgradeCloudMenuName = "16 升级云线(YUI)";
+        private const string BlockLinkMenuName = "17 图块连线(" + MyCommand.BlockLinkCommandName + ")";
         private readonly string _menuGroup = "ZYFTools";
         private readonly string _path;
         private readonly string _root;
@@ -90,8 +90,9 @@ namespace ZYF.autoCAD
             new PopMenuItem(ZZZ, "14 缺失字体替换(ZZZ)", menu, 13);
             new PopMenuItem(EmergencyLighting, "15 应急照明", menu, 14);
             new PopMenuItem(UpgradeCloud, UpgradeCloudMenuName, menu, 15);
-            new PopMenuItem(AboutZYFTools, "17 关于", menu, 16);
-            new PopMenuItem(BlockLink, BlockLinkMenuName, menu, 17);
+            new PopMenuItem(BlockLink, BlockLinkMenuName, menu, 16);
+            // 新命令添加在这里的上方，“关于”始终作为末项追加。
+            new PopMenuItem(AboutZYFTools, "关于", menu, menu.PopMenuItems.Count);
         }
 
         private MenuMacro _JSSS;
