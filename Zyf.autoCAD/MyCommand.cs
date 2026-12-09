@@ -30,6 +30,7 @@ namespace ZYF.autoCAD;
 public class MyCommand
 {
     private const string DxgsFileName = "12 自动标导线根数(dxgs).lsp";
+    internal const string BlockLinkCommandName = "2W";
     private static Document pendingMenuYjstDocument;
 
     // 在菜单命令退出后投递真实的 YJST 命令，与命令行输入走同一入口。
@@ -394,6 +395,25 @@ public class MyCommand
     public void ZzzMenu()
     {
         RunZzzLispCommand();
+    }
+
+    [CommandMethod(BlockLinkCommandName, CommandFlags.Session | CommandFlags.NoUndoMarker)]
+    public void BlockLink()
+    {
+        Document document = Autodesk.AutoCAD.ApplicationServices.Core.Application.DocumentManager.MdiActiveDocument;
+        if (document == null) return;
+
+        string assemblyPath = Path.GetDirectoryName(typeof(MyCommand).Assembly.Location);
+        string lispPath = Path.Combine(assemblyPath, "Tools", "BPLINK.lsp").Replace('\\', '/');
+        if (!File.Exists(lispPath))
+        {
+            document.Editor.WriteMessage($"\n未找到图块连线工具：{lispPath}");
+            return;
+        }
+
+        // 工具集已注册 2W，加载脚本时只调用其实现函数，由脚本管理撤销。
+        string command = $"((lambda (bplink:toolkit-loading) (load \"{lispPath}\") (bplink:run)) T)\n";
+        document.SendStringToExecute(command, false, false, false);
     }
 
     // 在菜单命令及其撤销分组结束后，向原目标图纸投递 LISP 入口。
