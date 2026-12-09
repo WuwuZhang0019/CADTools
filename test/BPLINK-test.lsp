@@ -1,20 +1,22 @@
 ;; BPLINKTEST | 2026-12-09
 ;; 在测试图纸生成两个圆块和一个旋转矩形块，供手动点选验收。
 
-(defun c:BPLINKTEST (/ *error* doc undo-open created blocks model circle-name rectangle-name
-                        circle-block rectangle-block outline coords first second third)
+(defun c:BPLINKTEST (/ *error* doc undo-open created blocks model circle-name rectangle-name outline-name
+                        circle-block rectangle-block outline-block outline coords first second third)
   (defun *error* (message)
     (bplink:rollback doc undo-open created)
     (if message (princ (strcat "\nBPLINKTEST: " message)))
     (princ)
   )
-  (setq circle-name "BPLINK_TEST_CIRCLE" rectangle-name "BPLINK_TEST_RECTANGLE")
+  (setq circle-name "BPLINK_TEST_CIRCLE" rectangle-name "BPLINK_TEST_RECTANGLE"
+        outline-name "BPLINK_TEST_RECTANGLE_OUTLINE")
   (cond
     ((not (member "BPLINK:ROLLBACK" (atoms-family 1)))
      (princ "\n请先加载 BPLINK.lsp。"))
     ((or (/= 1 (getvar "TILEMODE")) (/= 0 (getvar "BLOCKEDITOR")))
      (princ "\n请在测试图纸的模型标签页运行 BPLINKTEST。"))
-    ((or (tblsearch "BLOCK" circle-name) (tblsearch "BLOCK" rectangle-name))
+    ((or (tblsearch "BLOCK" circle-name) (tblsearch "BLOCK" rectangle-name)
+         (tblsearch "BLOCK" outline-name))
      (princ "\n此图纸已有同名测试块，请在新建测试图纸运行。"))
     ((not (bplink:undo-ready-p))
      (princ "\n请启用完整撤销并结束已有撤销组后再生成测试块。"))
@@ -29,11 +31,11 @@
            created (cons circle-block created)
            outline (vla-AddCircle circle-block (vlax-3d-point '(0.0 0.0 0.0)) 100.0))
      (vla-put-Layer outline "0")
-     (setq rectangle-block (vla-Add blocks (vlax-3d-point '(0.0 0.0 0.0)) rectangle-name)
-           created (cons rectangle-block created)
+     (setq outline-block (vla-Add blocks (vlax-3d-point '(0.0 0.0 0.0)) outline-name)
+           created (cons outline-block created)
            coords (vlax-make-safearray vlax-vbDouble '(0 . 7)))
      (vlax-safearray-fill coords '(0.0 0.0 200.0 0.0 200.0 200.0 0.0 200.0))
-     (setq outline (vla-AddLightWeightPolyline rectangle-block coords))
+     (setq outline (vla-AddLightWeightPolyline outline-block coords))
      (vla-put-Normal outline (vlax-3d-point '(0.0 0.0 1.0)))
      (vla-put-Elevation outline 0.0)
      (vla-put-Coordinates outline coords)
@@ -41,6 +43,9 @@
      (vla-put-Closed outline :vlax-true)
      (vla-put-Thickness outline 0.0)
      (vla-put-ConstantWidth outline 0.0)
+     (setq rectangle-block (vla-Add blocks (vlax-3d-point '(0.0 0.0 0.0)) rectangle-name)
+           created (cons rectangle-block created))
+     (vla-InsertBlock rectangle-block (vlax-3d-point '(200.0 0.0 0.0)) outline-name 1.0 1.0 1.0 (/ pi 2.0))
      (setq first (vla-InsertBlock model (vlax-3d-point '(0.0 0.0 0.0)) circle-name 1.0 1.0 1.0 0.0)
            created (cons first created)
            second (vla-InsertBlock model (vlax-3d-point '(1000.0 0.0 0.0)) circle-name 1.0 1.0 1.0 0.0)
@@ -50,8 +55,8 @@
      (vla-EndUndoMark doc)
      (setq undo-open nil created nil)
      (princ (strcat "\nA 左下圆 [" (vla-get-Handle first) "]，B 右下圆 ["
-                    (vla-get-Handle second) "]，C 右上矩形 [" (vla-get-Handle third) "]。"))
-     (princ "\n运行 BPLINK，依次点 A、B、C，再回车。")
+                    (vla-get-Handle second) "]，C 右上嵌套矩形 [" (vla-get-Handle third) "]。"))
+     (princ "\n运行 BPLINK，依次点 A、B、C，或输入 F 从左下到右上框住三个块，再回车。")
      (princ "\n预期端点 (100,0) -> (900,0)，(1000,100) -> (1000,900)，全局宽度 50。")
     )
   )

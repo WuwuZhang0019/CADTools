@@ -518,14 +518,96 @@
   )
 )
 
-(defun bplink:pick-blocks (/ picked entity data blocks finished errno)
+(defun bplink:block-entry (entity / geometry)
+  (setq geometry (vl-catch-all-apply 'bplink:read-block (list entity)))
+  (if (vl-catch-all-error-p geometry) (setq geometry (vl-catch-all-error-message geometry)))
+  (cons entity geometry)
+)
+
+(defun bplink:entry-display-point (entry / entity geometry center)
+  (setq entity (car entry) geometry (cdr entry))
+  (setq center
+    (if (eq (type geometry) 'LIST)
+      (cdr (assoc 'center geometry))
+      (trans (bplink:dxf 10 (entget entity) '(0.0 0.0 0.0)) entity 0)
+    )
+  )
+  (trans center 0 2)
+)
+
+(defun bplink:rank-before-p (left right)
+  (cond
+    ((/= (car left) (car right)) (< (car left) (car right)))
+    ((/= (cadr left) (cadr right)) (< (cadr left) (cadr right)))
+    (t (< (caddr left) (caddr right)))
+  )
+)
+
+(defun bplink:rank-box (selection prior dx dy / horizontal x-sign y-sign index entity entry point x y ranked)
+  (setq horizontal (>= (abs dx) (abs dy))
+        x-sign (if (< dx 0.0) -1.0 1.0)
+        y-sign (if (< dy 0.0) -1.0 1.0)
+        index 0)
+  (while (< index (sslength selection))
+    (setq entity (ssname selection (if (> index 32767) (float index) index)))
+    (if (and entity (not (assoc entity prior)))
+      (progn
+        (setq entry (bplink:block-entry entity)
+              point (bplink:entry-display-point entry)
+              x (* x-sign (car point))
+              y (* y-sign (cadr point))
+              ranked (cons (if horizontal (list x y index entry) (list y x index entry)) ranked))
+      )
+    )
+    (setq index (1+ index))
+  )
+  ;; 选择集索引打破正副坐标完全相同的并列，防止排序丢块。
+  (mapcar 'cadddr (vl-sort ranked 'bplink:rank-before-p))
+)
+
+(defun bplink:pick-box (prior / first other start end dx dy selection result)
+  (cond
+    ((not (setq first (getpoint "\n框选第一个角点: "))) nil)
+    ((not (setq other (getcorner first "\n框选对角点: "))) nil)
+    (t
+     (setq start (trans first 1 2) end (trans other 1 2)
+           dx (- (car end) (car start))
+           dy (- (cadr end) (cadr start)))
+     (if (or (equal dx 0.0 1e-10) (equal dy 0.0 1e-10))
+       (princ "\n框选范围没有宽度或高度，请重选。")
+       (progn
+         (setq selection (ssget (if (< dx 0.0) "_C" "_W") first other
+                                '((0 . "INSERT") (410 . "Model"))))
+         (if selection (setq result (bplink:rank-box selection prior dx dy)))
+         (if result
+           (princ (strcat "\n已追加 " (itoa (length result)) " 个图块，按屏幕"
+                          (if (>= (abs dx) (abs dy))
+                            (if (< dx 0.0) "从右到左" "从左到右")
+                            (if (< dy 0.0) "从上到下" "从下到上"))
+                          "排序。"))
+           (princ "\n框内没有新增图块。")
+         )
+       )
+     )
+    )
+  )
+  result
+)
+
+(defun bplink:pick-blocks (/ picked entity data blocks entry finished errno)
   (while (not finished)
-    (setq picked (entsel (strcat "\n选择第 " (itoa (1+ (length blocks))) " 个图块 [回车完成]: ")))
+    (initget "F")
+    (setq picked (entsel (strcat "\n选择第 " (itoa (1+ (length blocks))) " 个图块 [框选(F)/回车完成]: ")))
     (cond
+      ((eq (type picked) 'STR)
+       (foreach entry (bplink:pick-box blocks)
+         (setq blocks (cons entry blocks))
+       )
+      )
       ((null picked)
        (setq errno (getvar "ERRNO"))
        (cond
-         ((= errno 7) (princ "\n未点到对象，请重选。"))
+         ((= errno 7) (princ "\n未点到对象，请重选或输入 F 框选。"))
          ((member errno '(0 52)) (setq finished T))
          (t (setq finished T blocks nil)
             (princ (strcat "\n无法继续选择，ERRNO = " (itoa errno) "。")))
@@ -537,8 +619,11 @@
          ((or (/= "INSERT" (bplink:dxf 0 data "")) (/= "Model" (bplink:dxf 410 data "")))
           (princ "\n请点选模型空间中的图块。")
          )
-         ((eq entity (car blocks)) (princ "\n已选中这个图块，请点下一个。"))
-         (t (setq blocks (cons entity blocks)))
+         ((eq entity (caar blocks)) (princ "\n已选中这个图块，请点下一个。"))
+         (t
+          (setq entry (assoc entity blocks))
+          (setq blocks (cons (if entry entry (bplink:block-entry entity)) blocks))
+         )
        )
       )
     )
@@ -551,13 +636,10 @@
   (strcat (itoa index) " [" (bplink:dxf 2 data "?") " / " (bplink:dxf 5 data "?") "]")
 )
 
-(defun bplink:plan (blocks / index entity previous-entity value left result segments skipped)
+(defun bplink:plan (blocks / index entry entity previous-entity value left result segments skipped)
   (setq index 0 skipped 0)
-  (foreach entity blocks
-    (setq index (1+ index) value (vl-catch-all-apply 'bplink:read-block (list entity)))
-    (if (vl-catch-all-error-p value)
-      (setq value (vl-catch-all-error-message value))
-    )
+  (foreach entry blocks
+    (setq index (1+ index) entity (car entry) value (cdr entry))
     (if (and (eq (type value) 'LIST) (cdr (assoc 'approximate value)))
       (princ (strcat "\n注意 " (bplink:block-label entity index) " 使用可见图形包围框近似收口。"))
     )
@@ -688,5 +770,5 @@
   (princ)
 )
 
-(princ "\nBPLINK 已加载。输入 BPLINK，依次点选图块，回车完成。")
+(princ "\nBPLINK 已加载。输入 BPLINK，点选图块，或输入 F 框选，回车完成。")
 (princ)
