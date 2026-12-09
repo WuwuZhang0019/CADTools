@@ -161,9 +161,9 @@ namespace YCloud
 
                             settings.DrawnDate = DateTime.Today;
                             bool requestedMark = settings.Mark;
-                            Point3d? anchor = requestedMark
-                                ? PlaceMark(doc, cloud, corners, settings, Matrix3d.Identity, true, jig => status = Drag(jig))
-                                : null;
+                            Point3d? anchor = null;
+                            if (requestedMark)
+                                status = PlaceNewMark(doc, form, cloud, boundary, Drag, ref settings, ref corners, out anchor);
                             if (closed)
                                 break;
                             if (InputChanged(mode, status))
@@ -185,7 +185,7 @@ namespace YCloud
                                 continue;
                             }
 
-                            if (requestedMark && !settings.Mark)
+                            if (requestedMark && !settings.Mark && status != PromptStatus.OK)
                             {
                                 editor.WriteMessage("\n已生成云线块，未放置版次。");
                                 break;
@@ -313,7 +313,7 @@ namespace YCloud
                         return;
                     Matrix3d transform = (selected as BlockReference)?.BlockTransform ?? Matrix3d.Identity;
                     if (ApplySettings(selected, original, record, settings, tx,
-                        (cloud, corners) => PlaceMark(doc, cloud, corners, settings, transform, false)))
+                        (cloud, corners) => PlaceMark(doc, cloud, corners, settings, transform)))
                         tx.Commit();
                 }
             }
@@ -420,7 +420,7 @@ namespace YCloud
         }
 
         private static Point3d? PlaceMark(Document doc, Polyline cloud, int[] corners, CloudSettings settings,
-            Matrix3d localToWorld, bool showOutline, Func<PointPreview, PromptStatus> drag = null)
+            Matrix3d localToWorld)
         {
             Database database = doc.Database;
             Matrix3d worldToLocal = localToWorld.Inverse();
@@ -429,11 +429,6 @@ namespace YCloud
                 style = ResolveStyle(database, tx, settings);
             var jig = new PointPreview("\n指定版次标注的位置 <取消>", (view, point) =>
             {
-                if (showOutline)
-                {
-                    cloud.ColorIndex = 6;
-                    view.Draw(cloud);
-                }
                 using (var mark = new RevisionMark(database, cloud, corners, point.TransformBy(worldToLocal), settings, style))
                 {
                     bool transformed = !localToWorld.IsEqualTo(Matrix3d.Identity);
@@ -454,7 +449,7 @@ namespace YCloud
                     }
                 }
             });
-            PromptStatus status = drag == null ? doc.Editor.Drag(jig).Status : drag(jig);
+            PromptStatus status = doc.Editor.Drag(jig).Status;
             if (status != PromptStatus.OK)
                 return null;
             return jig.Point.TransformBy(worldToLocal);

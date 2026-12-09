@@ -11,17 +11,19 @@ namespace YCloud
         private readonly string prompt;
         private readonly Action<WorldGeometry, Point3d> draw;
         private readonly Action<WorldDraw, Point3d> drawWorld;
+        private readonly Action<Point3d> pointChanged;
         private bool sampled;
         internal Point3d Point { get; private set; }
         internal bool EnableRefresh { get; set; }
         internal bool RefreshRequested { get; private set; }
 
         internal PointPreview(string prompt, Action<WorldGeometry, Point3d> draw = null,
-            Action<WorldDraw, Point3d> drawWorld = null)
+            Action<WorldDraw, Point3d> drawWorld = null, Action<Point3d> pointChanged = null)
         {
             this.prompt = prompt;
             this.draw = draw;
             this.drawWorld = drawWorld;
+            this.pointChanged = pointChanged;
         }
 
         protected override SamplerStatus Sampler(JigPrompts prompts)
@@ -43,6 +45,7 @@ namespace YCloud
                 return SamplerStatus.NoChange;
             sampled = true;
             Point = result.Value;
+            pointChanged?.Invoke(Point);
             return SamplerStatus.OK;
         }
 

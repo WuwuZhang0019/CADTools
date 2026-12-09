@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.Windows.Forms;
 
 namespace YCloud
@@ -22,6 +23,7 @@ namespace YCloud
 
         internal CloudMode Mode { get; private set; }
         internal event EventHandler ModeChanged;
+        internal event EventHandler PreviewSettingsChanged;
 
         internal SettingsForm(CloudSettings settings, string[] styles, string currentStyle, bool edit,
             Func<CloudSettings, string> validate = null)
@@ -105,6 +107,15 @@ namespace YCloud
 
             if (!edit)
             {
+                void NotifyPreview(object sender, EventArgs args) => PreviewSettingsChanged?.Invoke(this, EventArgs.Empty);
+                mark.CheckedChanged += NotifyPreview;
+                revision.TextChanged += NotifyPreview;
+                revisionSecondLine.TextChanged += NotifyPreview;
+                style.SelectedIndexChanged += NotifyPreview;
+                height.TextChanged += NotifyPreview;
+                scale.TextChanged += NotifyPreview;
+                calligraphy.CheckedChanged += NotifyPreview;
+
                 var selector = new FlowLayoutPanel
                 {
                     AutoSize = true,
@@ -142,15 +153,37 @@ namespace YCloud
             }
         }
 
-        internal CloudSettings ReadSettings()
+        internal CloudSettings ReadSettings() => ReadSettings((double)scale.Value, (double)height.Value);
+
+        // 读取正在输入的文本。NumericUpDown.Value 可能在输入尚未结束时自动格式化编辑框。
+        internal bool TryReadPreviewSettings(out CloudSettings settings)
+        {
+            settings = null;
+            if (!TryReadNumber(scale, out double scaleValue) || !TryReadNumber(height, out double heightValue))
+                return false;
+            settings = ReadSettings(scaleValue, heightValue);
+            return true;
+        }
+
+        private static bool TryReadNumber(NumericUpDown input, out double value)
+        {
+            value = 0;
+            if (!decimal.TryParse(input.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out decimal number) ||
+                number < input.Minimum || number > input.Maximum || decimal.Round(number, input.DecimalPlaces) != number)
+                return false;
+            value = (double)number;
+            return true;
+        }
+
+        private CloudSettings ReadSettings(double scaleValue, double heightValue)
         {
             var settings = new CloudSettings
             {
                 Mode = Mode,
                 Minimum = originalMinimum,
                 Maximum = originalMaximum,
-                Height = (double)height.Value,
-                DrawingScale = (double)scale.Value,
+                Height = heightValue,
+                DrawingScale = scaleValue,
                 Calligraphy = calligraphy.Checked,
                 Mark = mark.Checked,
                 Revision = revision.Text.Trim(),
