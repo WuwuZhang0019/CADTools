@@ -8,19 +8,21 @@ using CadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
 namespace YCloud
 {
-    internal sealed class CloudStretchOverrule : GripOverrule
+    internal class CloudStretchOverrule : GripOverrule
     {
         internal CloudStretchOverrule() => SetCustomFilter();
         public override bool IsApplicable(Autodesk.AutoCAD.Runtime.RXObject subject) => CloudRecord.HandlesGrips(subject);
 
-        private static readonly CloudStretchOverrule Stretch = new CloudStretchOverrule();
+        private static CloudStretchOverrule stretch;
         private static readonly CloudStretchPreview Preview = new CloudStretchPreview();
         private static readonly HashSet<Database> failures = new HashSet<Database>();
 
-        internal static void Register()
+        internal static void Register(CloudStretchOverrule rule = null)
         {
             RXClass type = RXObject.GetClass(typeof(BlockReference));
-            AddOverrule(type, Stretch, false);
+            // 完整插件用同一条规则处理夹点和 STRETCH，独立拉伸测试可只注册拉伸规则。
+            stretch = rule ?? new CloudStretchOverrule();
+            AddOverrule(type, stretch, false);
             AddOverrule(type, Preview, false);
             foreach (Document doc in CadApp.DocumentManager) Listen(doc);
             CadApp.DocumentManager.DocumentCreated += Created;
@@ -34,7 +36,8 @@ namespace YCloud
             foreach (Document doc in CadApp.DocumentManager) Stop(doc);
             RXClass type = RXObject.GetClass(typeof(BlockReference));
             RemoveOverrule(type, Preview);
-            RemoveOverrule(type, Stretch);
+            RemoveOverrule(type, stretch);
+            stretch = null;
             Preview.Clear();
         }
 
@@ -117,6 +120,12 @@ namespace YCloud
 
         public override void MoveStretchPointsAt(Entity entity, IntegerCollection indices, Vector3d offset)
         {
+            if (!TryMoveCloudStretch(entity, indices, offset))
+                base.MoveStretchPointsAt(entity, indices, offset);
+        }
+
+        protected bool TryMoveCloudStretch(Entity entity, IntegerCollection indices, Vector3d offset)
+        {
             bool recognized = false;
             Database db = null;
             bool preview = true;
@@ -126,7 +135,7 @@ namespace YCloud
                 {
                     db = reference.BlockTableRecord.Database;
                     preview = reference.ObjectId.IsNull;
-                    if (TryStretch(reference, db, preview, indices, offset, ref recognized)) return;
+                    if (TryStretch(reference, db, preview, indices, offset, ref recognized)) return true;
                 }
             }
             catch (System.Exception e) when (StretchDiagnostics.Catchable(e))
@@ -135,10 +144,10 @@ namespace YCloud
                 if (recognized)
                 {
                     if (!preview && db != null) failures.Add(db);
-                    return; // 自定义标注点索引不交给原生块处理。
+                    return true; // 自定义标注点索引不交给原生块处理。
                 }
             }
-            base.MoveStretchPointsAt(entity, indices, offset);
+            return false;
         }
 
         private static CloudRecord ReadMark(BlockReference reference, Transaction tx, ref bool recognized, out Polyline cloud,

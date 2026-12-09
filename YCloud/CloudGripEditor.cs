@@ -35,7 +35,7 @@ namespace YCloud
                 {
                     var reference = (BlockReference)read.GetObject(request.Reference, OpenMode.ForRead);
                     shape = CloudGripShape.Read(reference, read, out Polyline outline);
-                    if (shape == null || (moveMark && !shape.RevisionAnchor.HasValue))
+                    if (shape == null || (moveMark ? !shape.RevisionAnchor.HasValue : !shape.HasOutlineGrips))
                         return;
 
                     definitionId = reference.BlockTableRecord;

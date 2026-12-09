@@ -207,14 +207,15 @@ namespace YCloudTests
                 Point3d World(Point3d p) => p.TransformBy(reference.BlockTransform);
                 Point3d center = RevisionPlacement.Anchor(frame);
 #if YCLOUD_PANEL_TEST
-                var shape = CloudGripShape.Read(reference, tx, out _);
-                if (shape == null || !shape.WorldGrip(RectangleGripFrame.LeaderEndGrip).IsEqualTo(World(leader.EndPoint)))
-                    throw new InvalidOperationException("引线端没有独立的夹点位置。");
+                CheckNativeGrips(reference, World(center), World(leader.EndPoint));
 #endif
+                var bounds = frame.GeometricExtents;
+                bool alignLeft = leader.StartPoint.X <= center.X;
                 double dateEdge = date?.Location.X ?? 0;
                 if (date?.Attachment == AttachmentPoint.BottomCenter) dateEdge -= date.ActualWidth / 2;
                 if (date?.Attachment == AttachmentPoint.BottomRight) dateEdge -= date.ActualWidth;
-                if (date != null && leader.StartPoint.X <= center.X) dateEdge += date.ActualWidth;
+                if (date != null && !alignLeft) dateEdge += date.ActualWidth;
+                double frameEdge = alignLeft ? bounds.MinPoint.X : bounds.MaxPoint.X;
                 return new Snapshot
                 {
                     Fixed = Enumerable.Range(0, cloud.NumberOfVertices).Select(cloud.GetPoint3dAt).Select(World).ToArray(),
@@ -223,14 +224,32 @@ namespace YCloudTests
                     Start = World(leader.StartPoint), End = World(leader.EndPoint), Center = World(center),
                     Corners = record.Corners.Select(cloud.GetPoint3dAt).Select(World).ToArray(),
                     EndOnFrame = frame.GetClosestPointTo(leader.EndPoint, false).DistanceTo(leader.EndPoint) < 1e-7,
-                    DateAligned = date == null || (Math.Abs(dateEdge - leader.EndPoint.X) < 1e-7 &&
-                        date.Location.Y > frame.GeometricExtents.MaxPoint.Y),
+                    DateAligned = date == null || (Math.Abs(dateEdge - frameEdge) < 1e-7 &&
+                        date.Location.Y > bounds.MaxPoint.Y),
                     Text = text is DBText old ? old.TextString : ((MText)text).Contents,
                     SecondLine = record.Settings.RevisionSecondLine,
                     DateText = date?.Contents
                 };
             }
         }
+
+#if YCLOUD_PANEL_TEST
+        private static void CheckNativeGrips(BlockReference reference, Point3d center, Point3d end)
+        {
+            using (var points = new Point3dCollection())
+            {
+                reference.GetGripPoints(points, new IntegerCollection(), new IntegerCollection());
+                if (!points.Cast<Point3d>().Any(point => point.IsEqualTo(center)) ||
+                    !points.Cast<Point3d>().Any(point => point.IsEqualTo(end)))
+                    throw new InvalidOperationException("原生普通夹点接口没有返回标注中心和引线端夹点。");
+            }
+            var grips = new GripDataCollection();
+            reference.GetGripPoints(grips, 1, 5, Vector3d.ZAxis, (GetGripPointsFlags)0);
+            if (!grips.Cast<GripData>().Any(grip => grip.GripPoint.IsEqualTo(center) && grip.TriggerGrip) ||
+                !grips.Cast<GripData>().Any(grip => grip.GripPoint.IsEqualTo(end) && grip.TriggerGrip))
+                throw new InvalidOperationException("原生扩展夹点接口没有返回可交互的标注夹点。");
+        }
+#endif
 
         private static void Check(Snapshot before, Snapshot after, Vector3d delta)
         {

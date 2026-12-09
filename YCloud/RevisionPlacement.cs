@@ -31,12 +31,14 @@ namespace YCloud
                 direction = new Vector2d(0, 1);
             var origin = new Point2d(centerInPlane.X, centerInPlane.Y);
             var vertices = new Point2d[frame.NumberOfVertices];
-            double top = double.NegativeInfinity;
+            double top = double.NegativeInfinity, right = double.NegativeInfinity, left = double.PositiveInfinity;
             for (int i = 0; i < vertices.Length; i++)
             {
                 Point3d vertex = (frame.GetPoint3dAt(i) + offset).TransformBy(toPlane);
                 vertices[i] = new Point2d(vertex.X, vertex.Y);
                 top = Math.Max(top, vertex.Y);
+                left = Math.Min(left, vertex.X);
+                right = Math.Max(right, vertex.X);
             }
 
             Point2d edge = FrameConnection(origin, direction, vertices);
@@ -45,11 +47,11 @@ namespace YCloud
             if (date != null)
             {
                 double width = date.ActualWidth;
-                // 日期排在向云线的一侧，靠文字框的一端与引线端头对齐。
-                double left = edge.X - (startInPlane.X <= centerInPlane.X ? width : 0);
+                // 日期位于文字框上方，从靠引线的框边向框内排。
+                double dateLeft = startInPlane.X <= centerInPlane.X ? left : right - width;
                 double anchor = date.Attachment == AttachmentPoint.BottomRight ? 1 :
                     date.Attachment == AttachmentPoint.BottomCenter ? 0.5 : 0;
-                var location = new Point3d(left + anchor * width, top + date.TextHeight / 3, centerInPlane.Z);
+                var location = new Point3d(dateLeft + anchor * width, top + date.TextHeight / 3, centerInPlane.Z);
                 dateOffset = location.TransformBy(fromPlane) - date.Location;
             }
             return new RevisionPlacement(start, end, offset, dateOffset);
