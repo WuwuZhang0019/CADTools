@@ -39,12 +39,12 @@ namespace YCloud
         {
             internal readonly ObjectId Outline;
             internal readonly ObjectId[] Mark;
-            internal readonly Vector3d Offset;
-            internal Sample(ObjectId outline, ObjectId[] mark, Vector3d offset)
+            internal readonly RevisionPlacement Placement;
+            internal Sample(ObjectId outline, ObjectId[] mark, RevisionPlacement placement)
             {
                 Outline = outline;
                 Mark = mark;
-                Offset = offset;
+                Placement = placement;
             }
         }
 
@@ -61,10 +61,10 @@ namespace YCloud
             }
         }
 
-        internal void Set(BlockReference clone, ObjectId outline, ObjectId[] mark, Vector3d offset)
+        internal void Set(BlockReference clone, ObjectId outline, ObjectId[] mark, RevisionPlacement placement)
         {
             var key = new Placement(clone);
-            lock (samples) samples[key] = new Sample(outline, mark, offset);
+            lock (samples) samples[key] = new Sample(outline, mark, placement);
         }
 
         internal void Remove(BlockReference clone)
@@ -111,38 +111,58 @@ namespace YCloud
             StretchDiagnostics.Phase(owner.Database, "preview-draw-begin");
             using (var tx = owner.Database.TransactionManager.StartOpenCloseTransaction())
             {
-                Entity Read(ObjectId id) => id.IsValid && !id.IsErased && tx.GetObject(id, OpenMode.ForRead)
-                    is Entity entity && entity.OwnerId == owner ? entity : null;
-                var outline = Read(s.Outline);
-                var leader = Read(s.Mark[0]) as Line;
-                var moving = s.Mark.Skip(1).Select(Read).ToArray();
-                if (outline == null || leader == null || moving.Any(e => e == null)) return false;
-                var geometry = draw.Geometry;
-                if (!geometry.PushModelTransform(block.BlockTransform)) return false;
-                try
-                {
-                    // 只将 DWG 自己持有的实体交给图形缓存。引线两个端点直接绘制，
-                    // 不创建临时 Entity，也无需在拖动副本销毁时回调 CAD。
-                    geometry.Draw(outline);
-                    var traits = draw.SubEntityTraits;
-                    var layer = traits.Layer;
-                    var color = traits.TrueColor;
-                    try
-                    {
-                        traits.Layer = leader.LayerId;
-                        traits.TrueColor = leader.EntityColor;
-                        using (var ends = new Point3dCollection(new[] { leader.StartPoint, leader.EndPoint + s.Offset }))
-                            geometry.Polyline(ends, leader.Normal, IntPtr.Zero);
-                    }
-                    finally { traits.Layer = layer; traits.TrueColor = color; }
-                    if (!geometry.PushModelTransform(Matrix3d.Displacement(s.Offset))) return false;
-                    try { foreach (Entity entity in moving) geometry.Draw(entity); }
-                    finally { geometry.PopModelTransform(); }
-                }
-                finally { geometry.PopModelTransform(); }
+                if (!DrawPlacement(block, tx, s.Outline, s.Mark, s.Placement, draw))
+                    return false;
                 StretchDiagnostics.Phase(owner.Database, "preview-draw-complete");
                 return true;
             }
+        }
+
+        internal static bool DrawPlacement(BlockReference block, Transaction tx, ObjectId outlineId, ObjectId[] mark,
+            RevisionPlacement placement, WorldDraw draw)
+        {
+            ObjectId owner = block.BlockTableRecord;
+            Entity Read(ObjectId id) => id.IsValid && !id.IsErased && tx.GetObject(id, OpenMode.ForRead)
+                is Entity entity && entity.OwnerId == owner ? entity : null;
+            var outline = Read(outlineId);
+            var leader = Read(mark[0]) as Line;
+            var frame = Read(mark[1]);
+            var label = Read(mark[2]);
+            var date = mark.Length > 3 ? Read(mark[3]) : null;
+            if (outline == null || leader == null || frame == null || label == null || (mark.Length > 3 && date == null))
+                return false;
+
+            var geometry = draw.Geometry;
+            if (geometry == null || !geometry.PushModelTransform(block.BlockTransform)) return false;
+            try
+            {
+                // DWG 持有交给图形缓存的实体。引线预览只提交两个端点。
+                geometry.Draw(outline);
+                var traits = draw.SubEntityTraits;
+                var layer = traits.Layer;
+                var color = traits.TrueColor;
+                try
+                {
+                    traits.Layer = leader.LayerId;
+                    traits.TrueColor = leader.EntityColor;
+                    using (var ends = new Point3dCollection(new[] { placement.Start, placement.End }))
+                        geometry.Polyline(ends, leader.Normal, IntPtr.Zero);
+                }
+                finally { traits.Layer = layer; traits.TrueColor = color; }
+
+                if (!geometry.PushModelTransform(Matrix3d.Displacement(placement.MarkOffset))) return false;
+                try { geometry.Draw(frame); geometry.Draw(label); }
+                finally { geometry.PopModelTransform(); }
+
+                if (date != null)
+                {
+                    if (!geometry.PushModelTransform(Matrix3d.Displacement(placement.DateOffset))) return false;
+                    try { geometry.Draw(date); }
+                    finally { geometry.PopModelTransform(); }
+                }
+            }
+            finally { geometry.PopModelTransform(); }
+            return true;
         }
     }
 }

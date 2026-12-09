@@ -2,7 +2,12 @@ namespace YCloud
 {
     internal static class CloudNames
     {
-#if YCLOUD_STRETCH_FIX_TEST
+#if YCLOUD_PANEL_TEST
+        internal const string Draw = "YUIPANELTEST";
+        internal const string Grip = "YUIPANELTESTGRIP";
+        internal const string RecordPrefix = "YCLOUDPANELTEST_";
+        internal const string RegistryPath = @"Software\YCloudPanelTest";
+#elif YCLOUD_STRETCH_FIX_TEST
         internal const string Draw = "YUISAFETEST";
         internal const string Grip = "YUISAFETESTGRIP";
         internal const string RecordPrefix = "YCLOUDSAFETEST_";

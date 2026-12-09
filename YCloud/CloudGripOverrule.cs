@@ -44,6 +44,8 @@ namespace YCloud
                 grips.Add(new CloudGripPoint(index, shape.WorldGrip(index), pointsOnly));
             if (shape.RevisionAnchor.HasValue)
                 grips.Add(new CloudGripPoint(RectangleGripFrame.RevisionGrip, shape.WorldGrip(RectangleGripFrame.RevisionGrip), pointsOnly));
+            if (shape.LeaderEnd.HasValue)
+                grips.Add(new CloudGripPoint(RectangleGripFrame.LeaderEndGrip, shape.WorldGrip(RectangleGripFrame.LeaderEndGrip), pointsOnly));
         }
 
         internal static GripEditRequest TakeRequest(Document document)
@@ -107,12 +109,13 @@ namespace YCloud
         internal RectangleGripFrame Frame { get; }
         internal Matrix3d BlockToWorld { get; }
         internal Point3d? RevisionAnchor { get; }
+        internal Point3d? LeaderEnd { get; }
         private readonly Matrix3d planeToBlock;
         private readonly Matrix3d blockToPlane;
         private readonly double elevation;
 
         private CloudGripShape(CloudRecord record, RectangleGripFrame frame, BlockReference reference,
-            Polyline outline, Point3d? anchor)
+            Polyline outline, Point3d? anchor, Point3d? leaderEnd)
         {
             Record = record;
             Frame = frame;
@@ -121,6 +124,7 @@ namespace YCloud
             blockToPlane = planeToBlock.Inverse();
             elevation = outline.Elevation;
             RevisionAnchor = anchor;
+            LeaderEnd = leaderEnd;
         }
 
         internal static CloudGripShape Read(BlockReference reference, Transaction tx, out Polyline outline)
@@ -139,15 +143,16 @@ namespace YCloud
             if (!RectangleGripFrame.TryCreate(frameCorners, out var frame))
                 return null;
 
-            Point3d? anchor = null;
+            Point3d? anchor = null, leaderEnd = null;
             if (record.MarkParts.Length != 0)
             {
-                if (!record.TryReadMark(outline, tx, out _, out Polyline markFrame))
+                if (!record.TryReadMark(outline, tx, out Line leader, out Polyline markFrame))
                     return null;
 
-                anchor = RevisionMark.GetAnchor(markFrame);
+                anchor = RevisionPlacement.Anchor(markFrame);
+                leaderEnd = leader.EndPoint;
             }
-            return new CloudGripShape(record, frame, reference, outline, anchor);
+            return new CloudGripShape(record, frame, reference, outline, anchor, leaderEnd);
         }
 
         private static Point2d[] OutlineBounds(Polyline outline)
@@ -174,7 +179,8 @@ namespace YCloud
 
         internal Point3d WorldGrip(int index)
         {
-            Point3d blockPoint = index == RectangleGripFrame.RevisionGrip ? RevisionAnchor.Value : InBlock(Frame.GripPoint(index));
+            Point3d blockPoint = index == RectangleGripFrame.LeaderEndGrip ? LeaderEnd.Value :
+                index == RectangleGripFrame.RevisionGrip ? RevisionAnchor.Value : InBlock(Frame.GripPoint(index));
             return blockPoint.TransformBy(BlockToWorld);
         }
 
@@ -183,8 +189,6 @@ namespace YCloud
             Point3d planePoint = blockPoint.TransformBy(blockToPlane);
             return new Point2d(planePoint.X, planePoint.Y);
         }
-
-        internal Point3d MoveRevision(Point3d blockPoint) => InBlock(InOutlinePlane(blockPoint));
 
         internal CloudBoundary ResizeBoundary(int index, Point2d target)
         {

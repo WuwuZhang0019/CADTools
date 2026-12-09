@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.Geometry;
@@ -25,21 +26,26 @@ namespace YCloud
             try
             {
                 CloudGripShape shape;
-                Polyline preview;
+                Polyline preview = null;
                 ObjectId definitionId;
                 ObjectId style = ObjectId.Null;
+                bool moveMark = request.Index == RectangleGripFrame.RevisionGrip ||
+                    request.Index == RectangleGripFrame.LeaderEndGrip;
                 using (var read = database.TransactionManager.StartOpenCloseTransaction())
                 {
                     var reference = (BlockReference)read.GetObject(request.Reference, OpenMode.ForRead);
                     shape = CloudGripShape.Read(reference, read, out Polyline outline);
-                    if (shape == null || (request.Index == RectangleGripFrame.RevisionGrip && !shape.RevisionAnchor.HasValue))
+                    if (shape == null || (moveMark && !shape.RevisionAnchor.HasValue))
                         return;
 
-                    shape.Record.ReadCurrentSettings(outline, read);
                     definitionId = reference.BlockTableRecord;
-                    if (shape.RevisionAnchor.HasValue)
-                        style = ResolveStyle(database, read, shape.Record.Settings);
-                    preview = CloudGeometry.CopyOutline(outline);
+                    if (!moveMark)
+                    {
+                        shape.Record.ReadCurrentSettings(outline, read);
+                        if (shape.RevisionAnchor.HasValue)
+                            style = ResolveStyle(database, read, shape.Record.Settings);
+                        preview = CloudGeometry.CopyOutline(outline);
+                    }
                 }
 
                 using (preview)
@@ -49,15 +55,16 @@ namespace YCloud
                         ? selection.Value.GetObjectIds()
                         : new[] { request.Reference };
                     editor.SetImpliedSelection(Array.Empty<ObjectId>());
+                    if (moveMark)
+                    {
+                        DragRevisionGrip(document, request, shape, definitionId);
+                        return;
+                    }
                     preview.ColorIndex = 6;
                     Matrix3d worldToBlock = shape.BlockToWorld.Inverse();
                     Point3d originalGrip = shape.WorldGrip(request.Index);
                     bool moveAll = request.Index == RectangleGripFrame.CenterGrip;
-                    string prompt = moveAll
-                        ? "\n指定整组云线的新位置 <取消>"
-                        : request.Index == RectangleGripFrame.RevisionGrip
-                            ? "\n指定版次标注的新位置 <取消>"
-                            : "\n指定轮廓夹点的新位置 <取消>";
+                    string prompt = moveAll ? "\n指定整组云线的新位置 <取消>" : "\n指定轮廓夹点的新位置 <取消>";
 
                     var jig = new PointPreview(prompt, (view, point) =>
                     {
@@ -113,17 +120,17 @@ namespace YCloud
                         else
                         {
                             // 只替换当前参照的块定义，保持已经复制的云线独立。
-                            var pair = CloudLayerPair.Ensure(database, tx, shape.Record.Settings);
-                            reference.LayerId = pair.Cloud;
+                            var batch = CloudLayerBatch.Ensure(database, tx, shape.Record.Settings);
+                            reference.LayerId = batch.Overall;
                             reference.BlockTableRecord = WriteDefinition(database, tx, preview, corners,
-                                shape.Record.Settings, pair, finalAnchor, boundary);
+                                shape.Record.Settings, batch, finalAnchor, boundary);
                             CloudAttributes.Write(reference, shape.Record.Settings, tx);
                         }
                         tx.Commit();
                     }
                 }
             }
-            catch (System.Exception error) when (error is Autodesk.AutoCAD.Runtime.Exception || error is InvalidOperationException)
+            catch (System.Exception error) when (StretchDiagnostics.Catchable(error))
             {
                 editor.WriteMessage($"\n云线夹点编辑未完成。{error.Message}");
             }
@@ -131,6 +138,49 @@ namespace YCloud
             {
                 if (selected != null)
                     editor.SetImpliedSelection(selected.Where(id => id.IsValid && !id.IsErased).ToArray());
+            }
+        }
+
+        private static void DragRevisionGrip(Document doc, GripEditRequest request, CloudGripShape shape, ObjectId definition)
+        {
+            Database database = doc.Database;
+            Point3d original = shape.WorldGrip(request.Index);
+            Matrix3d inverse = shape.BlockToWorld.Inverse();
+            Vector3d Offset(Point3d point) => (point - original).TransformBy(inverse);
+
+            var jig = new PointPreview("\n指定版次标注的新位置 <取消>", drawWorld: (view, point) =>
+            {
+                try
+                {
+                    using (var read = database.TransactionManager.StartOpenCloseTransaction())
+                    {
+                        var reference = (BlockReference)read.GetObject(request.Reference, OpenMode.ForRead);
+                        var record = CloudRecord.ReadSelection(reference, read, out Polyline outline, readReferenceLayer: false);
+                        if (reference.BlockTableRecord != definition || record == null ||
+                            !record.TryReadMark(outline, read, out _, out Polyline frame))
+                            return;
+                        var placement = CloudStretchOverrule.PlanMark(read, record, outline, frame, Offset(point));
+                        CloudStretchPreview.DrawPlacement(reference, read, outline.ObjectId, record.MarkParts, placement, view);
+                    }
+                }
+                catch (System.Exception e) when (StretchDiagnostics.Catchable(e))
+                {
+                    StretchDiagnostics.Log("grip-preview", e);
+                }
+            });
+            if (doc.Editor.Drag(jig).Status != PromptStatus.OK || jig.Point.IsEqualTo(original))
+                return;
+
+            using (var tx = database.TransactionManager.StartTransaction())
+            {
+                var reference = (BlockReference)tx.GetObject(request.Reference, OpenMode.ForWrite);
+                var record = CloudRecord.ReadSelection(reference, tx, out Polyline outline, readReferenceLayer: false);
+                if (reference.BlockTableRecord != definition || record == null ||
+                    !record.TryReadMark(outline, tx, out _, out Polyline frame))
+                    return;
+                var placement = CloudStretchOverrule.PlanMark(tx, record, outline, frame, Offset(jig.Point));
+                CloudStretchOverrule.MoveMark(reference, tx, record.MarkParts, placement);
+                tx.Commit();
             }
         }
 
@@ -142,11 +192,6 @@ namespace YCloud
             anchor = shape.RevisionAnchor;
             if (index == RectangleGripFrame.CenterGrip)
                 return true;
-            if (index == RectangleGripFrame.RevisionGrip)
-            {
-                anchor = shape.MoveRevision(blockPoint);
-                return true;
-            }
             Point2d target = shape.InOutlinePlane(blockPoint);
             if (boundary != null)
             {

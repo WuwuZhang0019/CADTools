@@ -8,6 +8,7 @@ namespace YCloud
         internal const int RectangleGripCount = 9;
         internal const int CenterGrip = 4;
         internal const int RevisionGrip = 9;
+        internal const int LeaderEndGrip = 10;
         private const double EdgeTolerance = 1e-8;
         private const double RectangularTolerance = 1e-7;
 

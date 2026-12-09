@@ -57,11 +57,12 @@ namespace YCloud
                     tx.AddNewlyCreatedDBObject(copy, true);
                     var tags = new HashSet<string>();
                     CloudAttributes.Synchronize(copy, tags, tx);
-                    Require(copy.AttributeCollection.Count == 9, "旧参照未补全属性。");
+                    Require(copy.AttributeCollection.Count == CloudPropertyValues.Tags.Length, "旧参照未补全属性。");
 
                     var edits = new Dictionary<string, string>
                     {
                         ["轮廓样式"] = "手绘", ["比例"] = "10", ["云线图层"] = "CLOUD-P", ["引线图层"] = "CLOUD-Y",
+                        ["整体图层"] = "CLOUD-BLOCK",
                         ["修改版次"] = "是", ["版次"] = "A2", ["第二行"] = "新增照明", ["文字样式"] = "YCloudTestStyle", ["字高"] = "4.5"
                     };
                     foreach (ObjectId id in copy.AttributeCollection)
@@ -80,7 +81,7 @@ namespace YCloud
                     Require(record.Settings.DrawnDate == drawnDate && date.Contents == "2026.12.4" &&
                         date.Layer == leader.Layer && date.Location.Y > frame.GeometricExtents.MaxPoint.Y,
                         "创建日期未保留在标注上方。");
-                    Require(copy.Layer == "CLOUD-P" && cloud.LayerId == copy.LayerId && leader.Layer == "CLOUD-Y" &&
+                    Require(copy.Layer == "CLOUD-BLOCK" && cloud.Layer == "CLOUD-P" && leader.Layer == "CLOUD-Y" &&
                         frame.NumberOfVertices == 4, "框线或图层错误。");
                     Require(!((LayerTableRecord)tx.GetObject(leader.LayerId, OpenMode.ForRead)).IsPlottable, "引线图层应为不打印。");
                     Require(text.TextHeight == 45 && text.TextStyleId == styles["YCloudTestStyle"] &&
@@ -109,8 +110,8 @@ namespace YCloud
                     copy.LayerId = RequireLayer(db, tx, "BATCH-MOVED", true);
                     CloudAttributes.Synchronize(copy, new HashSet<string>(), tx);
                     var moved = CloudRecord.ReadSelection(copy, tx, out var movedOutline);
-                    Require(moved.ReadCurrentSettings(movedOutline, tx).CloudLayer == "BATCH-MOVED" &&
-                        movedOutline.LayerId == copy.LayerId && moved.TryReadMark(movedOutline, tx, out var movedLeader, out _) &&
+                    Require(moved.ReadCurrentSettings(movedOutline, tx).OverallLayer == "BATCH-MOVED" &&
+                        movedOutline.LayerId != cloud.LayerId && moved.TryReadMark(movedOutline, tx, out var movedLeader, out _) &&
                         movedLeader.LayerId != leader.LayerId, "原生换层后图元仍依赖旧图层。");
                     var toggle = copy.AttributeCollection.Cast<ObjectId>().Select(id =>
                         (AttributeReference)tx.GetObject(id, OpenMode.ForWrite)).Single(a => a.Tag == "修改版次");

@@ -10,15 +10,18 @@ namespace YCloud
         internal const string RefreshKeyword = "YCloudRefresh";
         private readonly string prompt;
         private readonly Action<WorldGeometry, Point3d> draw;
+        private readonly Action<WorldDraw, Point3d> drawWorld;
         private bool sampled;
         internal Point3d Point { get; private set; }
         internal bool EnableRefresh { get; set; }
         internal bool RefreshRequested { get; private set; }
 
-        internal PointPreview(string prompt, Action<WorldGeometry, Point3d> draw = null)
+        internal PointPreview(string prompt, Action<WorldGeometry, Point3d> draw = null,
+            Action<WorldDraw, Point3d> drawWorld = null)
         {
             this.prompt = prompt;
             this.draw = draw;
+            this.drawWorld = drawWorld;
         }
 
         protected override SamplerStatus Sampler(JigPrompts prompts)
@@ -52,7 +55,10 @@ namespace YCloud
         protected override bool WorldDraw(WorldDraw worldDraw)
         {
             if (sampled && worldDraw.Geometry != null)
+            {
                 draw?.Invoke(worldDraw.Geometry, Point);
+                drawWorld?.Invoke(worldDraw, Point);
+            }
             return true;
         }
     }

@@ -12,14 +12,33 @@ namespace Autodesk.AutoCAD.Geometry
 {
     public readonly struct Vector3d
     {
-        public readonly double X, Y;
-        public Vector3d(double x, double y) { X = x; Y = y; }
+        public readonly double X, Y, Z;
+        public Vector3d(double x, double y, double z = 0) { X = x; Y = y; Z = z; }
+        public double LengthSqrd => X * X + Y * Y + Z * Z;
+        public static Vector3d operator +(Vector3d a, Vector3d b) => new Vector3d(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static Vector3d operator /(Vector3d v, double factor) => new Vector3d(v.X / factor, v.Y / factor, v.Z / factor);
     }
     public readonly struct Point3d
     {
+        public readonly double X, Y, Z;
+        public Point3d(double x, double y, double z = 0) { X = x; Y = y; Z = z; }
+        public static Point3d operator +(Point3d p, Vector3d v) => new Point3d(p.X + v.X, p.Y + v.Y, p.Z + v.Z);
+        public static Vector3d operator -(Point3d a, Point3d b) => new Vector3d(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public Point3d TransformBy(Matrix3d matrix) => matrix.Apply(this);
+    }
+    public readonly struct Vector2d
+    {
         public readonly double X, Y;
-        public Point3d(double x, double y) { X = x; Y = y; }
-        public static Point3d operator +(Point3d p, Vector3d v) => new Point3d(p.X + v.X, p.Y + v.Y);
+        public Vector2d(double x, double y) { X = x; Y = y; }
+        public double Length => Math.Sqrt(X * X + Y * Y);
+        public static Vector2d operator *(Vector2d v, double factor) => new Vector2d(v.X * factor, v.Y * factor);
+    }
+    public readonly struct Point2d
+    {
+        public readonly double X, Y;
+        public Point2d(double x, double y) { X = x; Y = y; }
+        public static Point2d operator +(Point2d p, Vector2d v) => new Point2d(p.X + v.X, p.Y + v.Y);
+        public static Vector2d operator -(Point2d a, Point2d b) => new Vector2d(a.X - b.X, a.Y - b.Y);
     }
     public readonly struct Matrix3d
     {
@@ -29,8 +48,11 @@ namespace Autodesk.AutoCAD.Geometry
                 rotate ? 0 : 1, 0, y, 0, 0, 1, 0, 0, 0, 0, 1 };
         public double this[int r, int c] => values[4 * r + c];
         public static Matrix3d Displacement(Vector3d v) => new Matrix3d(v.X, v.Y);
+        // 几何样本在 XY 平面；外层参照的旋转另外检验。
+        public static Matrix3d WorldToPlane(Vector3d normal) => new Matrix3d(0, 0);
+        public static Matrix3d PlaneToWorld(Vector3d normal) => new Matrix3d(0, 0);
         public Point3d Apply(Point3d p) => new Point3d(this[0, 0]*p.X + this[0, 1]*p.Y + this[0, 3],
-            this[1, 0]*p.X + this[1, 1]*p.Y + this[1, 3]);
+            this[1, 0]*p.X + this[1, 1]*p.Y + this[1, 3], p.Z);
     }
     public sealed class Point3dCollection : List<Point3d>, IDisposable
     {
@@ -76,6 +98,22 @@ namespace Autodesk.AutoCAD.DatabaseServices
     }
     public sealed class BlockReference : Entity { public bool IsDynamicBlock { get; set; } public ObjectId BlockTableRecord; public Matrix3d BlockTransform; }
     public sealed class Line : Entity { public Point3d StartPoint, EndPoint; public Vector3d Normal; }
+    public sealed class Polyline : Entity
+    {
+        internal Point3d[] Vertices;
+        internal Point3d ClosestPoint { get; set; }
+        public int NumberOfVertices => Vertices.Length;
+        public Vector3d Normal => new Vector3d(0, 0, 1);
+        public Point3d GetPoint3dAt(int i) => Vertices[i];
+        public Point3d GetClosestPointTo(Point3d target, bool extend) => ClosestPoint;
+    }
+    public enum AttachmentPoint { BottomLeft, BottomCenter, BottomRight }
+    public sealed class MText : Entity
+    {
+        public AttachmentPoint Attachment;
+        public double ActualWidth, TextHeight;
+        public Point3d Location => Position;
+    }
 }
 
 namespace Autodesk.AutoCAD.GraphicsInterface

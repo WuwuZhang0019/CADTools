@@ -149,28 +149,20 @@ namespace YCloud
                 frame.TransformBy(toWorld);
                 text.TransformBy(toWorld);
 
-                Point3d worldCenter = center.TransformBy(toWorld);
-                Point3d start = corners.Length == 0
-                    ? NearestVertex(cloud, cloud.NumberOfVertices, null, worldCenter)
-                    : NearestVertex(cloud, corners.Length, corners, worldCenter);
-                Point3d startOnPlane = start.TransformBy(toPlane);
-                Point3d end = FrameEdgeToward(center, startOnPlane, halfWidth, halfHeight);
-                leader.EndPoint = end.TransformBy(toWorld);
-                leader.StartPoint = start;
-
                 if (date != null)
                 {
-                    // 靠近标注框的引线段上方留出间距，避免日期盖住边框。
-                    Vector3d towardCloud = startOnPlane - end;
-                    Point3d nearFrame = end + towardCloud * Math.Min(0.2, height / Math.Max(height, towardCloud.Length));
                     date.TextStyleId = style;
                     date.TextHeight = height * 0.75;
                     date.Width = 0;
-                    date.Attachment = AttachmentPoint.BottomCenter;
-                    date.Location = new Point3d(nearFrame.X, Math.Max(nearFrame.Y, center.Y + halfHeight) + 0.25 * height, center.Z);
+                    date.Attachment = AttachmentPoint.BottomLeft;
                     date.Contents = settings.DrawnDate.Value.ToString("yyyy.M.d", CultureInfo.InvariantCulture);
                     date.TransformBy(toWorld);
                 }
+                var placement = RevisionPlacement.Plan(cloud, corners, frame, date, default);
+                leader.StartPoint = placement.Start;
+                leader.EndPoint = placement.End;
+                if (date != null)
+                    date.Location += placement.DateOffset;
             }
             catch
             {
@@ -181,42 +173,6 @@ namespace YCloud
 
         private static string EscapeText(string line) =>
             line.Replace(@"\", @"\\").Replace("{", @"\{").Replace("}", @"\}");
-
-        private static Point3d FrameEdgeToward(Point3d center, Point3d start, double halfWidth, double halfHeight)
-        {
-            Vector3d direction = start - center;
-            double ratio = Math.Max(Math.Abs(direction.X) / halfWidth, Math.Abs(direction.Y) / halfHeight);
-            if (ratio == 0)
-                return new Point3d(center.X, center.Y + halfHeight, center.Z);
-            return new Point3d(center.X + direction.X / ratio, center.Y + direction.Y / ratio, center.Z);
-        }
-
-        internal static Point3d GetAnchor(Polyline frame)
-        {
-            Point3d first = frame.GetPoint3dAt(0);
-            Vector3d diagonal = frame.GetPoint3dAt(2) - first;
-            if (frame.NumberOfVertices == 4)
-                return first + diagonal / 2;
-            // 旧三角标记的拖动点是重心。
-            return first + ((frame.GetPoint3dAt(1) - first) + diagonal) / 3;
-        }
-
-        private static Point3d NearestVertex(Polyline cloud, int count, int[] indices, Point3d target)
-        {
-            Point3d nearest = cloud.GetPoint3dAt(indices?[0] ?? 0);
-            double distance = nearest.DistanceTo(target);
-            for (int index = 1; index < count; index++)
-            {
-                Point3d point = cloud.GetPoint3dAt(indices?[index] ?? index);
-                double nextDistance = point.DistanceTo(target);
-                if (nextDistance < distance)
-                {
-                    nearest = point;
-                    distance = nextDistance;
-                }
-            }
-            return nearest;
-        }
 
         public void Dispose()
         {

@@ -99,7 +99,7 @@ namespace YCloud
                         // 第 0 点保留块插入点的移动行为。其余点都控制同一个刚性标注。
                         Matrix3d toWorld = reference.BlockTransform;
                         StretchDiagnostics.Phase(reference.BlockTableRecord.Database, "stretch-points");
-                        var result = new List<Point3d> { reference.Position, RevisionMark.GetAnchor(frame).TransformBy(toWorld),
+                        var result = new List<Point3d> { reference.Position, RevisionPlacement.Anchor(frame).TransformBy(toWorld),
                             leader.EndPoint.TransformBy(toWorld) };
                         for (int i = 0; i < frame.NumberOfVertices; i++) result.Add(frame.GetPoint3dAt(i).TransformBy(toWorld));
                         foreach (var p in result) points.Add(p);
@@ -180,9 +180,10 @@ namespace YCloud
                 else if (indices.Cast<int>().Any(i => i > 0 && i < 3 + frame.NumberOfVertices))
                 {
                     Vector3d localOffset = offset.TransformBy(reference.BlockTransform.Inverse());
+                    var placement = PlanMark(tx, record, cloud, frame, localOffset);
                     if (preview)
                     {
-                        Preview.Set(reference, cloud.ObjectId, record.MarkParts, localOffset);
+                        Preview.Set(reference, cloud.ObjectId, record.MarkParts, placement);
                         StretchDiagnostics.Phase(database, "preview-sample");
                     }
                     else
@@ -190,8 +191,7 @@ namespace YCloud
                         StretchDiagnostics.Phase(database, "commit-begin");
                         if (!reference.IsWriteEnabled)
                             reference = (BlockReference)tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
-                        var source = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
-                        StretchDefinition(reference, source, tx, record.MarkParts, localOffset);
+                        MoveMark(reference, tx, record.MarkParts, placement);
                     }
                 }
                 tx.Commit();
@@ -200,13 +200,21 @@ namespace YCloud
             }
         }
 
-        private static void StretchDefinition(BlockReference reference, BlockTableRecord source, Transaction tx,
-            ObjectId[] mark, Vector3d offset)
+        internal static RevisionPlacement PlanMark(Transaction tx, CloudRecord record, Polyline cloud, Polyline frame,
+            Vector3d offset)
         {
+            var date = record.MarkParts.Length > 3
+                ? (MText)tx.GetObject(record.MarkParts[3], OpenMode.ForRead) : null;
+            return RevisionPlacement.Plan(cloud, record.Corners, frame, date, offset);
+        }
+
+        internal static void MoveMark(BlockReference reference, Transaction tx, ObjectId[] mark, RevisionPlacement placement)
+        {
+            var source = (BlockTableRecord)tx.GetObject(reference.BlockTableRecord, OpenMode.ForRead);
             // 单个参照直接移动已有的标注图元。
             if (IsOnlyReference(source, reference.ObjectId))
             {
-                MoveMark(tx, source.ObjectId, mark, offset);
+                MoveMark(tx, source.ObjectId, mark, placement);
                 reference.RecordGraphicsModified(true);
                 return;
             }
@@ -220,9 +228,10 @@ namespace YCloud
                 target.Origin = source.Origin;
                 target.Units = source.Units;
                 database.DeepCloneObjects(members, target.ObjectId, mapping, false);
-                MoveMark(tx, target.ObjectId, mark.Select(id => mapping[id].Value).ToArray(), offset);
+                MoveMark(tx, target.ObjectId, mark.Select(id => mapping[id].Value).ToArray(), placement);
                 reference.BlockTableRecord = target.ObjectId;
             }
+            reference.RecordGraphicsModified(true);
         }
 
         private static bool IsOnlyReference(BlockTableRecord source, ObjectId reference)
@@ -244,17 +253,20 @@ namespace YCloud
             }
         }
 
-        private static void MoveMark(Transaction tx, ObjectId owner, ObjectId[] mark, Vector3d offset)
+        private static void MoveMark(Transaction tx, ObjectId owner, ObjectId[] mark, RevisionPlacement placement)
         {
             var parts = mark.Select(id => tx.GetObject(id, OpenMode.ForWrite) as Entity).ToArray();
             if (parts.Any(p => p == null || p.OwnerId != owner) || !(parts[0] is Line leader) ||
-                !(parts[1] is Polyline frame) || parts.Skip(2).Any(p => !(p is DBText || p is MText)))
+                !(parts[1] is Polyline frame) || !(parts[2] is DBText || parts[2] is MText) ||
+                (parts.Length > 3 && !(parts[3] is MText)))
                 throw new System.InvalidOperationException("标注图元不完整，已取消本次云线修改。");
-            Matrix3d move = Matrix3d.Displacement(offset);
-            leader.EndPoint += offset;
+            Matrix3d move = Matrix3d.Displacement(placement.MarkOffset);
+            leader.StartPoint = placement.Start;
+            leader.EndPoint = placement.End;
             frame.TransformBy(move);
-            foreach (Entity label in parts.Skip(2))
-                label.TransformBy(move);
+            parts[2].TransformBy(move);
+            if (parts.Length > 3)
+                ((MText)parts[3]).Location += placement.DateOffset;
         }
     }
 }

@@ -190,7 +190,7 @@ namespace YCloud
                                 editor.WriteMessage("\n已生成云线块，未放置版次。");
                                 break;
                             }
-                            editor.WriteMessage($"\n已生成云线，轮廓层「{settings.CloudLayer}」，引线层「{settings.MarkLayer}」。");
+                            editor.WriteMessage($"\n已生成云线，轮廓层「{settings.CloudLayer}」，引线层「{settings.MarkLayer}」，整体层「{settings.OverallLayer}」。");
                         }
                     }
                     if (!closed)
@@ -331,7 +331,7 @@ namespace YCloud
             {
                 int[] corners = record.Corners;
                 CloudSettings previous = record.ReadCurrentSettings(original, tx);
-                CloudLayerPair.UseExistingDestination(previous, settings, database, tx);
+                CloudLayerBatch.UseExistingDestination(previous, settings, database, tx);
                 settings.DrawnDate = previous.DrawnDate;
                 if ((previous.Minimum != settings.Minimum || previous.Maximum != settings.Maximum ||
                     previous.DrawingScale != settings.DrawingScale || previous.Calligraphy != settings.Calligraphy) &&
@@ -342,7 +342,7 @@ namespace YCloud
                 if (settings.Mark)
                 {
                     anchor = record.TryReadMark(original, tx, out _, out Polyline frame)
-                        ? RevisionMark.GetAnchor(frame) : placeMark(cloud, corners);
+                        ? RevisionPlacement.Anchor(frame) : placeMark(cloud, corners);
                     if (!anchor.HasValue)
                         return false;
                 }
@@ -351,9 +351,9 @@ namespace YCloud
                 {
                     // COPY 可以共享块定义，只替换选中的参照。
                     var writable = (BlockReference)tx.GetObject(reference.ObjectId, OpenMode.ForWrite);
-                    var pair = CloudLayerPair.Ensure(database, tx, settings);
-                    writable.LayerId = pair.Cloud;
-                    writable.BlockTableRecord = WriteDefinition(database, tx, cloud, corners, settings, pair, anchor, record.Boundary);
+                    var batch = CloudLayerBatch.Ensure(database, tx, settings);
+                    writable.LayerId = batch.Overall;
+                    writable.BlockTableRecord = WriteDefinition(database, tx, cloud, corners, settings, batch, anchor, record.Boundary);
                     CloudAttributes.Write(writable, settings, tx);
                     writable.RecordGraphicsModified(true);
                 }
@@ -466,10 +466,10 @@ namespace YCloud
             Point3d insertionPoint = cloud.GetPoint3dAt(0);
             var toLocal = Matrix3d.Displacement(Point3d.Origin - insertionPoint);
             cloud.TransformBy(toLocal);
-            var pair = CloudLayerPair.Ensure(database, tx, settings);
-            ObjectId definition = WriteDefinition(database, tx, cloud, corners, settings, pair,
+            var batch = CloudLayerBatch.Ensure(database, tx, settings);
+            ObjectId definition = WriteDefinition(database, tx, cloud, corners, settings, batch,
                 anchor?.TransformBy(toLocal), boundary?.TransformBy(toLocal));
-            AppendCloudReference(database, tx, spaceId, definition, insertionPoint, pair.Cloud, settings);
+            AppendCloudReference(database, tx, spaceId, definition, insertionPoint, batch.Overall, settings);
         }
 
         private static void AppendCloudReference(Database database, Transaction tx, ObjectId spaceId,
@@ -487,17 +487,17 @@ namespace YCloud
         }
 
         private static ObjectId WriteDefinition(Database database, Transaction tx, Polyline cloud, int[] corners,
-            CloudSettings settings, CloudLayerPair pair, Point3d? anchor, CloudBoundary boundary = null)
+            CloudSettings settings, CloudLayerBatch batch, Point3d? anchor, CloudBoundary boundary = null)
         {
             using (var definition = CloudRecord.CreateDefinition(database, tx))
             {
-                // nentsel 可以直接命中块内轮廓；它和最外层参照必须返回同一实际批次层。
-                cloud.LayerId = pair.Cloud;
+                // nentsel 会命中这一层，块参照在整体层。两层都参与本批的开关和冻结。
+                cloud.LayerId = batch.Cloud;
                 cloud.ColorIndex = 256;
                 definition.AppendEntity(cloud);
                 tx.AddNewlyCreatedDBObject(cloud, true);
                 ObjectId[] parts = anchor.HasValue
-                    ? WriteMark(database, tx, definition, cloud, corners, anchor.Value, settings, pair.Mark)
+                    ? WriteMark(database, tx, definition, cloud, corners, anchor.Value, settings, batch.Mark)
                     : Array.Empty<ObjectId>();
                 new CloudRecord(settings, corners, parts, boundary).WriteBlockOutline(cloud, tx);
                 return definition.ObjectId;
@@ -559,11 +559,11 @@ namespace YCloud
                         var cloud = (Polyline)tx.GetObject(candidate.Members[0], OpenMode.ForWrite);
                         CloudRecord.PromoteLegacyOutline(cloud, tx);
                         CloudSettings settings = CloudRecord.ReadLooseOutline(cloud, tx).ReadCurrentSettings(cloud, tx);
-                        var pair = CloudLayerPair.Ensure(database, tx, settings);
-                        cloud.LayerId = pair.Cloud;
+                        var batch = CloudLayerBatch.Ensure(database, tx, settings);
+                        cloud.LayerId = batch.Cloud;
                         foreach (var id in candidate.Members.Skip(1))
-                            ((Entity)tx.GetObject(id, OpenMode.ForWrite)).LayerId = pair.Mark;
-                        AppendCloudReference(database, tx, spaceId, definition.ObjectId, candidate.Insertion, pair.Cloud, settings);
+                            ((Entity)tx.GetObject(id, OpenMode.ForWrite)).LayerId = batch.Mark;
+                        AppendCloudReference(database, tx, spaceId, definition.ObjectId, candidate.Insertion, batch.Overall, settings);
                         tx.Commit();
                     }
                     upgraded++;
@@ -614,7 +614,8 @@ namespace YCloud
         }
 
         private static string ValidateInput(CloudSettings settings) => settings.GetInputError() ??
-            ValidateLayerName(settings.CloudLayer, "云线图层") ?? ValidateLayerName(settings.MarkLayer, "引线图层");
+            ValidateLayerName(settings.CloudLayer, "云线图层") ?? ValidateLayerName(settings.MarkLayer, "引线图层") ??
+            (string.IsNullOrEmpty(settings.OverallLayer) ? null : ValidateLayerName(settings.OverallLayer, "整体图层"));
 
         private static string ValidateLayerName(string name, string label)
         {
@@ -640,9 +641,10 @@ namespace YCloud
                 using (var tx = database.TransactionManager.StartOpenCloseTransaction())
                 {
                     var table = (LayerTable)tx.GetObject(database.LayerTableId, OpenMode.ForRead);
-                    var names = CloudLayerPair.Plan(settings, table, tx);
+                    var names = CloudLayerBatch.Plan(settings, table, tx);
                     FindLayer(tx, table, names.Cloud, true);
                     FindLayer(tx, table, names.Mark, false);
+                    FindLayer(tx, table, names.Overall, true);
                 }
             }
             catch (Exception problem) when (problem is InvalidOperationException || problem is Autodesk.AutoCAD.Runtime.Exception)

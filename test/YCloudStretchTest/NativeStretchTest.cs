@@ -7,7 +7,7 @@ using Autodesk.AutoCAD.Runtime;
 using CadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 using YCloud;
 
-#if !YCLOUD_STRETCH_FIX_TEST
+#if !YCLOUD_STRETCH_FIX_TEST && !YCLOUD_PANEL_TEST
 [assembly: ExtensionApplication(typeof(YCloudTests.NativeStretchTest))]
 #endif
 [assembly: CommandClass(typeof(YCloudTests.NativeStretchTest))]
@@ -15,7 +15,11 @@ using YCloud;
 namespace YCloudTests
 {
     // 2026-12-07：自动回归命令仅在空白模型空间生成样例。
-#if YCLOUD_STRETCH_FIX_TEST
+#if YCLOUD_PANEL_TEST
+    public sealed class NativeStretchTest
+    {
+        private const string CheckCommand = "YUIPANELCHECK";
+#elif YCLOUD_STRETCH_FIX_TEST
     public sealed class NativeStretchTest
     {
         private const string CheckCommand = "YUISAFECHECK";
@@ -79,7 +83,7 @@ namespace YCloudTests
                 {
                     ed.CurrentUserCoordinateSystem = Matrix3d.Identity;
                     ed.Command("_.PLAN", "_World");
-                    ed.Command("_.ZOOM", "_Window", "_non", new Point3d(-15, -15, 0), "_non", new Point3d(70, 85, 0));
+                    ed.Command("_.ZOOM", "_Window", "_non", new Point3d(-45, -15, 0), "_non", new Point3d(70, 90, 0));
                     Stretch(ed, 0, delta);
                     Check(oldTriangle, Read(db, triangle), delta);
                     Check(oldCopy, Read(db, copy), default);
@@ -101,7 +105,15 @@ namespace YCloudTests
                     Check(oldTriangle, Read(db, triangle), delta + again);
                     Check(oldCopy, Read(db, copy), again);
                     Check(oldRectangle, Read(db, rectangle), delta + again);
-                    ed.WriteMessage($"\n{CheckCommand} PASS：单个及多个标注、日期、云线端、COPY 副本和混选直线核对通过。");
+
+                    var cross = new Vector3d(-72, 6, 0);
+                    ed.Command("_.STRETCH", "_C", "_non", new Point3d(59, 77, 0), "_non", new Point3d(29, 55, 0),
+                        "", "_non", Point3d.Origin, "_non", Point3d.Origin + cross);
+                    var moved = Read(db, rectangle);
+                    Check(oldRectangle, moved, delta + again + cross);
+                    if (!moved.Start.IsEqualTo(new Point3d(0, 70, 0)) || moved.End.X <= moved.Center.X)
+                        throw new InvalidOperationException("文字跨侧后，轮廓与文字框没有使用新的连接侧。");
+                    ed.WriteMessage($"\n{CheckCommand} PASS：单个及多个标注、跨侧换头、日期对齐、COPY 副本和混选直线核对通过。");
                 }
                 finally
                 {
@@ -173,6 +185,9 @@ namespace YCloudTests
         private sealed class Snapshot
         {
             internal Point3d[] Fixed, Moving;
+            internal Point3d Start, End, Center;
+            internal Point3d[] Corners;
+            internal bool EndOnFrame, DateAligned;
             internal string Text, SecondLine;
             internal string DateText;
         }
@@ -187,17 +202,29 @@ namespace YCloudTests
                     throw new InvalidOperationException("拉伸前后云线和标注的关联应当有效。");
                 var text = tx.GetObject(record.MarkParts[2], OpenMode.ForRead);
                 var label = text is DBText single ? single.Position : ((MText)text).Location;
-                var labels = new[] { label, leader.EndPoint }.AsEnumerable();
                 var date = record.MarkParts.Length == 4
                     ? (MText)tx.GetObject(record.MarkParts[3], OpenMode.ForRead) : null;
-                if (date != null)
-                    labels = labels.Concat(new[] { date.Location });
+                Point3d World(Point3d p) => p.TransformBy(reference.BlockTransform);
+                Point3d center = RevisionPlacement.Anchor(frame);
+#if YCLOUD_PANEL_TEST
+                var shape = CloudGripShape.Read(reference, tx, out _);
+                if (shape == null || !shape.WorldGrip(RectangleGripFrame.LeaderEndGrip).IsEqualTo(World(leader.EndPoint)))
+                    throw new InvalidOperationException("引线端没有独立的夹点位置。");
+#endif
+                double dateEdge = date?.Location.X ?? 0;
+                if (date?.Attachment == AttachmentPoint.BottomCenter) dateEdge -= date.ActualWidth / 2;
+                if (date?.Attachment == AttachmentPoint.BottomRight) dateEdge -= date.ActualWidth;
+                if (date != null && leader.StartPoint.X <= center.X) dateEdge += date.ActualWidth;
                 return new Snapshot
                 {
-                    Fixed = Enumerable.Range(0, cloud.NumberOfVertices).Select(cloud.GetPoint3dAt)
-                        .Concat(new[] { leader.StartPoint }).Select(p => p.TransformBy(reference.BlockTransform)).ToArray(),
+                    Fixed = Enumerable.Range(0, cloud.NumberOfVertices).Select(cloud.GetPoint3dAt).Select(World).ToArray(),
                     Moving = Enumerable.Range(0, frame.NumberOfVertices).Select(frame.GetPoint3dAt)
-                        .Concat(labels).Select(p => p.TransformBy(reference.BlockTransform)).ToArray(),
+                        .Concat(new[] { label }).Select(World).ToArray(),
+                    Start = World(leader.StartPoint), End = World(leader.EndPoint), Center = World(center),
+                    Corners = record.Corners.Select(cloud.GetPoint3dAt).Select(World).ToArray(),
+                    EndOnFrame = frame.GetClosestPointTo(leader.EndPoint, false).DistanceTo(leader.EndPoint) < 1e-7,
+                    DateAligned = date == null || (Math.Abs(dateEdge - leader.EndPoint.X) < 1e-7 &&
+                        date.Location.Y > frame.GeometricExtents.MaxPoint.Y),
                     Text = text is DBText old ? old.TextString : ((MText)text).Contents,
                     SecondLine = record.Settings.RevisionSecondLine,
                     DateText = date?.Contents
@@ -211,7 +238,16 @@ namespace YCloudTests
                 a.Length == b.Length && a.Select((point, i) => (point + shift).IsEqualTo(b[i])).All(same => same);
             if (!Matches(before.Fixed, after.Fixed, default) || !Matches(before.Moving, after.Moving, delta) ||
                 before.Text != after.Text || before.SecondLine != after.SecondLine || before.DateText != after.DateText)
-                throw new InvalidOperationException("云线、引线端点或标注未满足框选位移。");
+                throw new InvalidOperationException("云线或标注未满足框选位移。");
+            if (delta.Length == 0)
+            {
+                if (!before.Start.IsEqualTo(after.Start) || !before.End.IsEqualTo(after.End))
+                    throw new InvalidOperationException("未被框选的副本引线发生变化。");
+                return;
+            }
+            var nearest = after.Corners.OrderBy(p => p.DistanceTo(after.Center)).First();
+            if (!after.Start.IsEqualTo(nearest) || !after.EndOnFrame || !after.DateAligned)
+                throw new InvalidOperationException("引线没有连接最近轮廓角点和框边，或日期未对齐。");
         }
     }
 }

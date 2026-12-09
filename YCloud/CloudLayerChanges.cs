@@ -58,21 +58,19 @@ namespace YCloud
                 bool changed = false;
                 using (var tx = db.TransactionManager.StartTransaction())
                 {
-                    ObjectId? Peer(ObjectId id)
+                    ObjectId[] Members(ObjectId id)
                     {
                         if (!id.IsValid || id.IsErased) return null;
                         var source = (LayerTableRecord)tx.GetObject(id, OpenMode.ForRead);
-                        var pair = CloudLayerPair.Read(source, tx);
-                        return pair == null ? (ObjectId?)null : id == pair.Cloud ? pair.Mark : pair.Cloud;
+                        return CloudLayerBatch.Read(source, tx)?.Members;
                     }
-                    var desired = Plan(changes, Peer, id => State((LayerTableRecord)tx.GetObject(id, OpenMode.ForRead)));
-                    // 当前层不能被冻结；另一个成员也不单独冻结，避免留下半条云线。
+                    var desired = Plan(changes, Members, id => State((LayerTableRecord)tx.GetObject(id, OpenMode.ForRead)));
+                    // 当前层不能冻结，同批各层也保留解冻状态，避免留下半条云线。
                     var current = db.Clayer;
                     if (desired.TryGetValue(current, out int currentState) && (currentState & Frozen) != 0)
                     {
-                        desired[current] = currentState & ~Frozen;
-                        ObjectId? other = Peer(current);
-                        if (other.HasValue) desired[other.Value] &= ~Frozen;
+                        foreach (var id in Members(current))
+                            desired[id] &= ~Frozen;
                         CurrentLayerPreventedFreeze = true;
                     }
                     foreach (var entry in desired)

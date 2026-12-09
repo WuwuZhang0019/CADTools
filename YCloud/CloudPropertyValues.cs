@@ -6,7 +6,7 @@ namespace YCloud
     internal static class CloudPropertyValues
     {
         internal static readonly string[] Tags =
-            { "轮廓样式", "比例", "云线图层", "引线图层", "修改版次", "版次", "第二行", "文字样式", "字高" };
+            { "轮廓样式", "比例", "云线图层", "引线图层", "整体图层", "修改版次", "版次", "第二行", "文字样式", "字高" };
         internal static bool IsCloudTag(string tag) => Array.IndexOf(Tags, tag) >= 0;
 
         internal static string Value(CloudSettings settings, string tag)
@@ -17,6 +17,7 @@ namespace YCloud
                 case "比例": return settings.DrawingScale.ToString("0.###############", CultureInfo.InvariantCulture);
                 case "云线图层": return settings.CloudLayer;
                 case "引线图层": return settings.MarkLayer;
+                case "整体图层": return settings.OverallLayer;
                 case "修改版次": return settings.Mark ? "是" : "否";
                 case "版次": return settings.Revision;
                 case "第二行": return settings.RevisionSecondLine;
@@ -45,6 +46,7 @@ namespace YCloud
                 case "字高": settings.Height = Number(value, 1); break;
                 case "云线图层": settings.CloudLayer = value; break;
                 case "引线图层": settings.MarkLayer = value; break;
+                case "整体图层": settings.OverallLayer = value; break;
                 case "版次": settings.Revision = value; break;
                 case "第二行": settings.RevisionSecondLine = value; break;
                 case "文字样式": settings.Style = value; break;

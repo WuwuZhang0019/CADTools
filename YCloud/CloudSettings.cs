@@ -15,7 +15,7 @@ namespace YCloud
         internal const double Limit = 100000;
         internal const int LayerNameLimit = CloudLayerNames.Limit;
         internal const int RevisionLineLimit = 64;
-        internal const string ReferenceLayer = "DIM_MODI-YCLOUD";
+        internal const string DefaultOverallLayer = "DIM_MODI-YCLOUD";
         internal const string DefaultCloudLayer = CloudLayerNames.DefaultCloud;
         internal const string DefaultMarkLayer = CloudLayerNames.DefaultMark;
         internal double Minimum = 5;
@@ -32,6 +32,8 @@ namespace YCloud
         internal string Style = "_TCH_LABEL";
         internal string CloudLayer = DefaultCloudLayer;
         internal string MarkLayer = DefaultMarkLayer;
+        // 旧批次没有独立的整体图层时，块参照沿用云线图层。
+        internal string OverallLayer = string.Empty;
 
         internal bool IsValid => GetInputError() == null;
         internal CloudSettings Copy() => (CloudSettings)MemberwiseClone();
@@ -44,13 +46,15 @@ namespace YCloud
                 string.IsNullOrWhiteSpace(Style))
                 return "请检查比例、字高和版次。";
             if (string.IsNullOrWhiteSpace(CloudLayer) || string.IsNullOrWhiteSpace(MarkLayer) ||
-                CloudLayer.Length > LayerNameLimit || MarkLayer.Length > LayerNameLimit)
-                return "请为云线和引线分别填写有效的图层名。";
+                CloudLayer.Length > LayerNameLimit || MarkLayer.Length > LayerNameLimit || OverallLayer.Length > LayerNameLimit)
+                return "请填写有效的云线、引线和整体图层名。";
             if (string.Equals(CloudLayer, MarkLayer, StringComparison.OrdinalIgnoreCase))
                 return "云线和引线需要使用不同的图层名，以便分别控制打印。";
-            if (CloudLayer == "0" || MarkLayer == "0" ||
-                string.Equals(MarkLayer, ReferenceLayer, StringComparison.OrdinalIgnoreCase))
-                return $"请使用非 0 的图层名，引线也不能使用旧版整体图层 {ReferenceLayer}。";
+            if (string.Equals(OverallLayer, MarkLayer, StringComparison.OrdinalIgnoreCase))
+                return "整体图层和引线图层需要使用不同的图层名。";
+            if (CloudLayer == "0" || MarkLayer == "0" || OverallLayer == "0" ||
+                string.Equals(MarkLayer, DefaultOverallLayer, StringComparison.OrdinalIgnoreCase))
+                return $"请使用非 0 的图层名，引线也不能使用旧版整体图层 {DefaultOverallLayer}。";
             return null;
         }
 
@@ -62,6 +66,23 @@ namespace YCloud
         }
 
         internal static CloudSettings Read()
+        {
+            var settings = ReadPreferences();
+            DateTime today = DateTime.Today;
+            settings.CloudLayer = CloudLayerNames.ForDate(settings.CloudLayer, today);
+            settings.MarkLayer = CloudLayerNames.ForDate(settings.MarkLayer, today);
+            settings.OverallLayer = CloudLayerNames.ForDate(
+                string.IsNullOrEmpty(settings.OverallLayer) ? DefaultOverallLayer : settings.OverallLayer, today);
+            if (!settings.IsValid)
+            {
+                settings.CloudLayer = CloudLayerNames.ForDate(DefaultCloudLayer, today);
+                settings.MarkLayer = CloudLayerNames.ForDate(DefaultMarkLayer, today);
+                settings.OverallLayer = CloudLayerNames.ForDate(DefaultOverallLayer, today);
+            }
+            return settings;
+        }
+
+        private static CloudSettings ReadPreferences()
         {
             try
             {
@@ -83,7 +104,8 @@ namespace YCloud
                             ? mode : CloudMode.Rectangle,
                         CloudLayer = data.Length >= 11 ? data[9] : DefaultCloudLayer,
                         MarkLayer = data.Length >= 11 ? data[10] : DefaultMarkLayer,
-                        RevisionSecondLine = data.Length == 12 ? data[11] : string.Empty
+                        RevisionSecondLine = data.Length == 12 ? data[11] : string.Empty,
+                        OverallLayer = key.GetValue("OverallLayer") as string ?? string.Empty
                     };
                     if (string.Equals(result.CloudLayer, "YCLOUD-PRINT", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(result.MarkLayer, DefaultCloudLayer, StringComparison.OrdinalIgnoreCase))
@@ -114,9 +136,10 @@ namespace YCloud
                 data = data.Concat(new[] { RevisionSecondLine }).ToArray();
             using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
             {
-                if (key.GetValue(RegistryValue) is string[] previous && data.SequenceEqual(previous))
-                    return;
-                key.SetValue(RegistryValue, data, RegistryValueKind.MultiString);
+                if (!(key.GetValue(RegistryValue) is string[] previous) || !data.SequenceEqual(previous))
+                    key.SetValue(RegistryValue, data, RegistryValueKind.MultiString);
+                if (!Equals(key.GetValue("OverallLayer"), OverallLayer))
+                    key.SetValue("OverallLayer", OverallLayer, RegistryValueKind.String);
             }
         }
 

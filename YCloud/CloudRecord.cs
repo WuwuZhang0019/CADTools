@@ -21,7 +21,7 @@ namespace YCloud
         internal int[] Corners { get; }
         internal ObjectId[] MarkParts { get; }
         internal CloudBoundary Boundary { get; }
-        private string referenceCloudLayer;
+        private string referenceLayer;
 
         internal CloudRecord(CloudSettings settings, int[] corners, ObjectId[] markParts, CloudBoundary boundary = null)
         {
@@ -87,14 +87,8 @@ namespace YCloud
                 if (record != null)
                 {
                     outline = candidate;
-                    // 旧版有整体层和 0 层轮廓；新块的参照及轮廓都在实际批次层上。
                     if (readReferenceLayer && !reference.LayerId.IsNull && reference.LayerId.IsValid)
-                    {
-                        var batch = (LayerTableRecord)tx.GetObject(reference.LayerId, OpenMode.ForRead);
-                        bool oldContainer = batch.Name == "0" ||
-                            string.Equals(batch.Name, CloudSettings.ReferenceLayer, StringComparison.OrdinalIgnoreCase);
-                        record.referenceCloudLayer = candidate.Layer == "0" || !oldContainer ? batch.Name : candidate.Layer;
-                    }
+                        record.referenceLayer = reference.Layer;
                     return record;
                 }
             }
@@ -219,7 +213,9 @@ namespace YCloud
 
         private void ReadLayers(Polyline cloud, Transaction tx)
         {
-            Settings.CloudLayer = referenceCloudLayer ?? cloud.Layer;
+            Settings.CloudLayer = cloud.Layer == "0" && referenceLayer != null ? referenceLayer : cloud.Layer;
+            Settings.OverallLayer = referenceLayer == null || referenceLayer == "0" ? Settings.CloudLayer : referenceLayer;
+            if (Settings.OverallLayer == "0") Settings.OverallLayer = string.Empty;
             if (MarkParts.Length >= 3 && OwnedPart(MarkParts[0], cloud, tx, OpenMode.ForRead) is Line leader)
             {
                 Settings.MarkLayer = leader.Layer;

@@ -38,7 +38,7 @@ namespace YCloud
                 tx.Commit();
             }
             doc.Editor.Command("_.ZOOM", "_Extents");
-            doc.Editor.WriteMessage("\n输入 S，从右往左框住右侧两个文字框，再拖动。云线和引线起点应留在原处。");
+            doc.Editor.WriteMessage("\n输入 S，从右往左框住右侧两个文字框，再拖动。云线保持原位，引线两端随标注的位置自动连接。");
         }
     }
 }

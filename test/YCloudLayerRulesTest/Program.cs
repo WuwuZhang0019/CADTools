@@ -13,13 +13,15 @@ internal static class Program
     private static void Main()
     {
         var layers = new Dictionary<string, CloudLayerNames>(StringComparer.OrdinalIgnoreCase);
-        CloudLayerNames Bind(string c, string m)
+        CloudLayerNames Bind(string c, string m, string overall = null)
         {
-            var n = CloudLayerNames.Resolve(c, m, name => layers.TryGetValue(name, out var p) ? p : null, layers.ContainsKey);
-            foreach (string name in new[] { n.Cloud, n.Mark })
+            var n = CloudLayerNames.Resolve(c, m, name => layers.TryGetValue(name, out var p) ? p : null,
+                layers.ContainsKey, overall: overall);
+            foreach (string name in new[] { n.Cloud, n.Mark, n.Overall }.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 if (layers.TryGetValue(name, out var old))
-                    Check(old != null && old.Cloud == n.Cloud && old.Mark == n.Mark, "rebound existing layer " + name);
+                    Check(old != null && old.Cloud == n.Cloud && old.Mark == n.Mark && old.Overall == n.Overall,
+                        "rebound existing layer " + name);
                 layers[name] = n;
             }
             return n;
@@ -49,14 +51,28 @@ internal static class Program
         Check(Bind("A", "Y").Mark == both.Mark && layers["A"].Mark == "X" && layers["Y"].Cloud == "B", "crossed existing pairs");
         var large = Bind(new string('A', 255), "X");
         Check(large.Mark.Length <= 255, "too long");
+        var today = new DateTime(2026, 12, 9);
+        Check(CloudLayerNames.ForDate("CUSTOM-20261208", today) == "CUSTOM-20261209" &&
+            CloudLayerNames.ForDate("CUSTOM-20261209", today) == "CUSTOM-20261209" &&
+            CloudLayerNames.ForDate("CUSTOM", today) == "CUSTOM-20261209", "日期没有正确滚动");
+        Check(CloudLayerNames.ForDate(new string('A', 255), today).Length == 255, "带日期的默认名超长");
+        layers.Clear();
+        var a3 = Bind("C-20261209", "M-20261209", "O-20261209");
+        var b3 = Bind("C-20261209", "M-20261209", "O2-20261209");
+        var c3 = Bind("C-20261209", "M2-20261209", "O-20261209");
+        var allNames = new[] { a3, b3, c3 }.SelectMany(n => new[] { n.Cloud, n.Mark, n.Overall }).ToArray();
+        Check(allNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 9 &&
+            allNames.All(n => n.EndsWith("-20261209", StringComparison.Ordinal)), "换其中一层后各批不得混用，仍需保留日期后缀");
+        Check(Bind(b3.Cloud, b3.Mark, b3.Overall).Cloud == b3.Cloud &&
+            Bind("C-20261209", "M2-20261209", "O-20261209").Overall == c3.Overall, "三层批次未复用");
 
         // 0/1 和 2/3 分别是两批可见图元会命中的两个层，4 是任意无关图层。
         const int off = CloudLayerStates.Off, frozen = CloudLayerStates.Frozen;
         int[] state = { 0, 0, 0, 0, 0 };
-        int? Peer(int id) => id < 4 ? id ^ 1 : (int?)null;
+        int[] Members(int id) => id < 4 ? new[] { id, id ^ 1 } : null;
         void Apply(params (int Id, int Mask, int Value)[] events)
         {
-            foreach (var e in CloudLayerStates.Plan(events, Peer, id => state[id])) state[e.Key] = e.Value;
+            foreach (var e in CloudLayerStates.Plan(events, Members, id => state[id])) state[e.Key] = e.Value;
         }
         void Change(int id, int flag, bool set)
         {
@@ -84,6 +100,18 @@ internal static class Program
         state[0] = off; state[1] = frozen;
         Apply((0, off, off), (1, frozen, frozen));
         Check(state[0] == (off | frozen) && state[1] == (off | frozen) && state[2] == 0, "lost separate flag changes");
+        int[] linked = new int[7];
+        int[] Batch(int id) => id == 6 ? null : id < 3 ? new[] { 0, 1, 2 } : new[] { 3, 4, 5 };
+        for (int i = 0; i < 6; i++)
+        foreach (int flag in new[] { off, frozen })
+        foreach (int value in new[] { flag, 0 })
+        {
+            linked[i] = value;
+            foreach (var item in CloudLayerStates.Plan(new[] { (i, flag, value) }, Batch, id => linked[id]))
+                linked[item.Key] = item.Value;
+            Check(linked.Select((mask, id) => mask == (id / 3 == i / 3 ? value : 0)).All(match => match),
+                "独立整体层的开关或冻结传播错误");
+        }
         Console.WriteLine("PASS: layer naming, collisions, both pick directions, OFF/ON, FREEZE/THAW, combined states and rollback");
     }
 }
