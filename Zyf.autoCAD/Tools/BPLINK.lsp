@@ -128,9 +128,6 @@
   (setq points (reverse points))
   (cond
     ((< (length points) 3) "闭合多段线的有效顶点不足")
-    ((vl-some '(lambda (item) (and (= (car item) 42) (/= (cdr item) 0.0))) data)
-     "试用版暂不处理带圆弧的多段线外框"
-    )
     (t
      (setq low (car points) high low)
      (foreach a (cdr points)
@@ -184,53 +181,18 @@
 
 (defun bplink:outline (data / kind center radius)
   (setq kind (bplink:dxf 0 data ""))
-  (cond
-    ((or (= kind "CIRCLE") (and (= kind "LWPOLYLINE") (bplink:closed-p data)))
-     (cond
-       ((or (not (bplink:normal-xy-p data)) (/= (bplink:dxf 39 data 0.0) 0.0))
-        "试用版只处理平行于 XY 面的二维外框"
-       )
-       ((= kind "CIRCLE")
-        (setq center (bplink:dxf 10 data nil) radius (bplink:dxf 40 data 0.0))
-        (if (and center (> radius 0.0))
-          (list 'circle center radius (* 2.0 radius))
-          "圆形外框退化"
-        )
-       )
-       (t (bplink:polygon-outline data))
-     )
-    )
-    ((or (member kind '("INSERT" "ELLIPSE" "REGION" "ACAD_PROXY_ENTITY"))
-         (and (member kind '("POLYLINE" "SPLINE")) (bplink:closed-p data)))
-     "块内有试用版暂不处理的嵌套参照或轮廓"
-    )
-  )
-)
-
-(defun bplink:find-outline (block reference-layer / entity data layer candidate outline reason)
-  (setq entity (bplink:dxf -2 block nil))
-  (while (and entity (not reason))
-    (setq data (entget entity))
-    (if (or (null data) (= "ENDBLK" (bplink:dxf 0 data "")))
-      (setq entity nil)
-      (progn
-        (setq layer (bplink:dxf 8 data "0"))
-        (if (= layer "0") (setq layer reference-layer))
-        (if (and (= 0 (bplink:dxf 60 data 0)) (bplink:layer-visible-p layer))
-          (progn
-            (setq candidate (bplink:outline data))
-            (cond
-              ((eq (type candidate) 'STR) (setq reason candidate))
-              ((and candidate outline) (setq reason "试用版只处理一个可见闭合外框"))
-              (candidate (setq outline candidate))
-            )
-          )
-        )
-        (setq entity (entnext entity))
+  (if (and (bplink:normal-xy-p data) (= (bplink:dxf 39 data 0.0) 0.0))
+    (cond
+      ((= kind "CIRCLE")
+       (setq center (bplink:dxf 10 data nil) radius (bplink:dxf 40 data 0.0))
+       (if (and center (> radius 0.0)) (list 'circle center radius (* 2.0 radius)))
+      )
+      ((and (= kind "LWPOLYLINE") (bplink:closed-p data)
+            (not (vl-some '(lambda (item) (and (= (car item) 42) (/= (cdr item) 0.0))) data)))
+       (bplink:polygon-outline data)
       )
     )
   )
-  (cond (reason reason) (outline outline) (t "未找到可见的圆或闭合直边多段线外框"))
 )
 
 (defun bplink:clipped-p (data / dictionary filter)
@@ -258,33 +220,227 @@
         (+ (cadr base) (/ (- (* y cosine) (* x sine)) (cadr scale))))
 )
 
-(defun bplink:read-block (entity / data name block scale outline angle frame)
-  (setq data (entget entity)
-        name (bplink:dxf 2 data "")
+(defun bplink:to-root (point frames / frame)
+  (foreach frame frames (setq point (bplink:to-world point frame)))
+  point
+)
+
+(defun bplink:to-leaf-xy (point frames / frame local)
+  (foreach frame (reverse frames)
+    (setq local (bplink:to-local-xy point frame)
+          point (append local '(0.0)))
+  )
+  local
+)
+
+(defun bplink:reference (data / name block scale angle)
+  (setq name (bplink:dxf 2 data "")
         block (tblsearch "BLOCK" name)
         scale (list (bplink:dxf 41 data 1.0) (bplink:dxf 42 data 1.0) (bplink:dxf 43 data 1.0)))
   (cond
     ((or (null block) (/= 0 (logand 28 (bplink:dxf 70 block 0)))) "块定义不可用或属于外部参照")
-    ((or (> (bplink:dxf 70 data 1) 1) (> (bplink:dxf 71 data 1) 1)) "试用版暂不处理阵列块")
-    ((not (bplink:normal-xy-p data)) "试用版只处理平行于世界 XY 面的块参照")
+    ((or (> (bplink:dxf 70 data 1) 1) (> (bplink:dxf 71 data 1) 1)) "暂不处理阵列块")
+    ((not (bplink:normal-xy-p data)) "只处理平行于世界 XY 面的块参照")
     ((vl-some '(lambda (factor) (= factor 0.0)) scale) "块缩放退化")
-    ((bplink:clipped-p data) "试用版暂不处理带裁剪边界的块")
-    ((eq :vlax-true (vla-get-IsDynamicBlock (vlax-ename->vla-object entity))) "试用版暂不处理动态块")
+    ((bplink:clipped-p data) "暂不处理带裁剪边界的块")
     (t
-     (setq outline (bplink:find-outline block (bplink:dxf 8 data "0")))
+     ;; 组码 2 指向参照实际使用的定义，也适用于已有求值定义的动态块。
+     (setq angle (bplink:dxf 50 data 0.0))
+     (list block
+           (list (bplink:dxf 10 block '(0.0 0.0 0.0))
+                 (bplink:dxf 10 data '(0.0 0.0 0.0))
+                 scale (cos angle) (sin angle)))
+    )
+  )
+)
+
+(defun bplink:merge-bounds (left right)
+  (if left
+    (list (mapcar 'min (car left) (car right)) (mapcar 'max (cadr left) (cadr right)))
+    right
+  )
+)
+
+(defun bplink:points-bounds (points frames / point mapped result)
+  (foreach point points
+    (setq mapped (bplink:to-root point frames)
+          result (bplink:merge-bounds result (list mapped mapped)))
+  )
+  result
+)
+
+(defun bplink:box-bounds (bounds frames / low high x y z points)
+  (setq low (car bounds) high (cadr bounds))
+  (foreach x (list (car low) (car high))
+    (foreach y (list (cadr low) (cadr high))
+      (foreach z (list (caddr low) (caddr high))
+        (setq points (cons (list x y z) points))
+      )
+    )
+  )
+  (bplink:points-bounds points frames)
+)
+
+(defun bplink:outline-bounds (outline frames / center mapped radius dx dy reach edge points)
+  (setq center (cadr outline))
+  (if (eq (car outline) 'circle)
+    (progn
+      (setq mapped (bplink:to-root center frames)
+            radius (caddr outline)
+            dx (mapcar '- (bplink:to-root (mapcar '+ center (list radius 0.0 0.0)) frames) mapped)
+            dy (mapcar '- (bplink:to-root (mapcar '+ center (list 0.0 radius 0.0)) frames) mapped)
+            reach (mapcar '(lambda (x y) (sqrt (+ (* x x) (* y y)))) dx dy))
+      (list (mapcar '- mapped reach) (mapcar '+ mapped reach))
+    )
+    (progn
+      (foreach edge (caddr outline)
+        (setq points (cons (append (car edge) (list (caddr center))) points))
+      )
+      (bplink:points-bounds points frames)
+    )
+  )
+)
+
+(defun bplink:entity-box (entity / low high)
+  (vla-GetBoundingBox (vlax-ename->vla-object entity) 'low 'high)
+  (if (and low high)
+    (list (vlax-safearray->list low) (vlax-safearray->list high))
+  )
+)
+
+(defun bplink:read-geometry (entity data frames / kind outline bounds)
+  (setq kind (bplink:dxf 0 data "") outline (bplink:outline data))
+  (cond
+    ((eq (type outline) 'LIST)
+     (list (cons 'bounds (bplink:outline-bounds outline frames))
+           (cons 'outline outline)
+           (cons 'frames frames))
+    )
+    ((eq (type outline) 'STR) outline)
+    ((= kind "LINE")
+     (setq bounds (bplink:points-bounds (list (bplink:dxf 10 data nil) (bplink:dxf 11 data nil)) frames))
+     (list (cons 'bounds bounds))
+    )
+    ((member kind '("ARC" "CIRCLE" "ELLIPSE" "LWPOLYLINE" "POLYLINE" "SPLINE"
+                    "HATCH" "SOLID" "TRACE" "REGION" "WIPEOUT" "ACAD_PROXY_ENTITY"))
+     (setq bounds (vl-catch-all-apply 'bplink:entity-box (list entity)))
+     (if (or (null bounds) (vl-catch-all-error-p bounds))
+       (strcat "无法读取图元范围 " kind " [" (bplink:dxf 5 data "?") "]")
+       (list (cons 'bounds (bplink:box-bounds bounds frames)))
+     )
+    )
+  )
+)
+
+(defun bplink:walk-block (block reference-layer frames path / entity data layer child reference shapes reason)
+  (setq entity (bplink:dxf -2 block nil))
+  (while (and entity (null reason))
+    (setq data (entget entity))
+    (if (or (null data) (= "ENDBLK" (bplink:dxf 0 data "")))
+      (setq entity nil)
+      (progn
+        (setq layer (bplink:dxf 8 data "0"))
+        (if (= layer "0") (setq layer reference-layer))
+        (if (and (= 0 (bplink:dxf 60 data 0)) (bplink:layer-visible-p layer))
+          (if (= "INSERT" (bplink:dxf 0 data ""))
+            (progn
+              (setq child (bplink:dxf 2 data "")
+                    reference (bplink:reference data))
+              (cond
+                ((member (strcase child) path)
+                 (setq reason (strcat "块定义循环引用 [" child "]")))
+                ((eq (type reference) 'STR)
+                 (setq reason (strcat "嵌套块 [" child "] " reference)))
+                (t
+                 (setq child (bplink:walk-block (car reference) layer
+                               (cons (cadr reference) frames) (cons (strcase child) path)))
+                 (if (eq (type child) 'STR)
+                   (setq reason child)
+                   (setq shapes (append child shapes))
+                 )
+                )
+              )
+            )
+            (progn
+              (setq child (bplink:read-geometry entity data frames))
+              (cond
+                ((eq (type child) 'STR) (setq reason child))
+                (child (setq shapes (cons child shapes)))
+              )
+            )
+          )
+        )
+        (setq entity (entnext entity))
+      )
+    )
+  )
+  (if reason reason shapes)
+)
+
+(defun bplink:bounds-enclose-p (outer inner eps)
+  (and (vl-every '(lambda (a b) (<= a (+ b eps))) (car outer) (car inner))
+       (vl-every '(lambda (a b) (>= a (- b eps))) (cadr outer) (cadr inner)))
+)
+
+(defun bplink:select-outline (shapes / shape whole low high eps exact outline)
+  (foreach shape shapes
+    (setq whole (bplink:merge-bounds whole (cdr (assoc 'bounds shape))))
+  )
+  (setq low (car whole) high (cadr whole)
+        eps (max 1e-9 (* 1e-12 (distance low high))
+                 (* 2e-15 (apply 'max (mapcar 'abs (append low high))))))
+  (foreach shape shapes
+    (if (and (assoc 'outline shape) (bplink:bounds-enclose-p (cdr (assoc 'bounds shape)) whole eps))
+      (setq exact (cons shape exact))
+    )
+  )
+  (cond
+    ((and exact (null (cdr exact))) (car exact))
+    ((> (- (caddr high) (caddr low)) eps) "块内可见图形不在同一标高")
+    ((or (<= (- (car high) (car low)) eps) (<= (- (cadr high) (cadr low)) eps))
+     "可见图形范围退化，无法确定收口")
+    (t
+     (setq outline
+       (bplink:polygon-outline
+         (list (cons 38 (caddr low))
+               (list 10 (car low) (cadr low)) (list 10 (car high) (cadr low))
+               (list 10 (car high) (cadr high)) (list 10 (car low) (cadr high)))))
      (if (eq (type outline) 'STR)
        outline
-       (progn
-         (setq angle (bplink:dxf 50 data 0.0)
-               frame (list (bplink:dxf 10 block '(0.0 0.0 0.0))
-                           (bplink:dxf 10 data '(0.0 0.0 0.0))
-                           scale (cos angle) (sin angle)))
-         (list (cons 'outline outline)
-               (cons 'frame frame)
-               (cons 'center (bplink:to-world (cadr outline) frame))
-               (cons 'extent (* (cadddr outline) (max (abs (car scale)) (abs (cadr scale))))))
-       )
+       (list (cons 'outline outline) (cons 'bounds whole) '(approximate . T))
      )
+    )
+  )
+)
+
+(defun bplink:read-block (entity / data reference frame shapes selected outline frames bounds)
+  (setq data (entget entity) reference (bplink:reference data))
+  (if (eq (type reference) 'STR)
+    reference
+    (progn
+      (setq shapes (bplink:walk-block (car reference) (bplink:dxf 8 data "0") nil
+                                     (list (strcase (bplink:dxf 2 data "")))))
+      (cond
+        ((eq (type shapes) 'STR) shapes)
+        ((null shapes) "未找到可用于收口的可见图形")
+        (t
+         (setq selected (bplink:select-outline shapes))
+         (if (eq (type selected) 'STR)
+           selected
+           (progn
+             (setq frame (cadr reference)
+                   outline (cdr (assoc 'outline selected))
+                   frames (append (cdr (assoc 'frames selected)) (list frame))
+                   bounds (bplink:box-bounds (cdr (assoc 'bounds selected)) (list frame)))
+             (list (cons 'outline outline)
+                   (cons 'frames frames)
+                   (cons 'center (bplink:to-root (cadr outline) frames))
+                   (cons 'extent (distance (car bounds) (cadr bounds)))
+                   (cons 'approximate (cdr (assoc 'approximate selected))))
+           )
+         )
+        )
+      )
     )
   )
 )
@@ -314,9 +470,12 @@
   )
 )
 
-(defun bplink:local-eps (eps frame / scale)
-  (setq scale (caddr frame))
-  (/ eps (min (abs (car scale)) (abs (cadr scale))))
+(defun bplink:local-eps (eps frames / frame scale)
+  (foreach frame frames
+    (setq scale (caddr frame)
+          eps (/ eps (min (abs (car scale)) (abs (cadr scale)))))
+  )
+  eps
 )
 
 (defun bplink:solve (left right / ca cb delta len eps fa fb oa ob ea eb a1 a2 b1 b2 hits-a hits-b ta tb)
@@ -330,11 +489,11 @@
     ((> (abs (- (caddr ca) (caddr cb))) eps) "两个外框不在同一标高")
     ((<= len eps) "图块中心重合")
     (t
-     (setq fa (cdr (assoc 'frame left)) fb (cdr (assoc 'frame right))
+     (setq fa (cdr (assoc 'frames left)) fb (cdr (assoc 'frames right))
            oa (cdr (assoc 'outline left)) ob (cdr (assoc 'outline right))
            ea (bplink:local-eps eps fa) eb (bplink:local-eps eps fb)
-           a1 (bplink:to-local-xy ca fa) a2 (bplink:to-local-xy cb fa)
-           b1 (bplink:to-local-xy ca fb) b2 (bplink:to-local-xy cb fb))
+           a1 (bplink:to-leaf-xy ca fa) a2 (bplink:to-leaf-xy cb fa)
+           b1 (bplink:to-leaf-xy ca fb) b2 (bplink:to-leaf-xy cb fb))
      (cond
        ((or (not (eq 'inside (bplink:location a1 oa ea)))
             (not (eq 'inside (bplink:location b2 ob eb)))) "外框在当前缩放下退化或无法确定内部中心")
@@ -398,6 +557,9 @@
     (setq index (1+ index) value (vl-catch-all-apply 'bplink:read-block (list entity)))
     (if (vl-catch-all-error-p value)
       (setq value (vl-catch-all-error-message value))
+    )
+    (if (and (eq (type value) 'LIST) (cdr (assoc 'approximate value)))
+      (princ (strcat "\n注意 " (bplink:block-label entity index) " 使用可见图形包围框近似收口。"))
     )
     (if left
       (progn
