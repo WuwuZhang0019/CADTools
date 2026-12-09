@@ -29,8 +29,7 @@ namespace YCloud
                 Polyline preview = null;
                 ObjectId definitionId;
                 ObjectId style = ObjectId.Null;
-                bool moveMark = request.Index == RectangleGripFrame.RevisionGrip ||
-                    request.Index == RectangleGripFrame.LeaderEndGrip;
+                bool moveMark = request.Index == RectangleGripFrame.LeaderEndGrip;
                 using (var read = database.TransactionManager.StartOpenCloseTransaction())
                 {
                     var reference = (BlockReference)read.GetObject(request.Reference, OpenMode.ForRead);

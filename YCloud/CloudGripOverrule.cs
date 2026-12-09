@@ -16,7 +16,7 @@ namespace YCloud
             int gripSize, Vector3d viewDirection, GetGripPointsFlags flags)
         {
             var shape = ReadGripShape(entity);
-            if (shape == null || (!shape.HasOutlineGrips && !shape.RevisionAnchor.HasValue))
+            if (shape == null || (!shape.HasOutlineGrips && !shape.LeaderEnd.HasValue))
             {
                 base.GetGripPoints(entity, grips, viewUnitSize, gripSize, viewDirection, flags);
                 return;
@@ -27,8 +27,6 @@ namespace YCloud
             if (shape.HasOutlineGrips)
                 for (int index = 0; index < RectangleGripFrame.RectangleGripCount; index++)
                     grips.Add(new CloudGripPoint(index, shape.WorldGrip(index), pointsOnly));
-            if (shape.RevisionAnchor.HasValue)
-                grips.Add(new CloudGripPoint(RectangleGripFrame.RevisionGrip, shape.WorldGrip(RectangleGripFrame.RevisionGrip), pointsOnly));
             if (shape.LeaderEnd.HasValue)
                 grips.Add(new CloudGripPoint(RectangleGripFrame.LeaderEndGrip, shape.WorldGrip(RectangleGripFrame.LeaderEndGrip), pointsOnly));
         }
@@ -37,15 +35,14 @@ namespace YCloud
             IntegerCollection geometryIds)
         {
             var shape = ReadGripShape(entity);
-            if (!(entity is BlockReference reference) || shape == null || !shape.RevisionAnchor.HasValue)
+            if (!(entity is BlockReference reference) || shape == null || !shape.LeaderEnd.HasValue)
             {
                 base.GetGripPoints(entity, points, snapModes, geometryIds);
                 return;
             }
 
-            // 普通夹点接口的索引与 STRETCH 的前三个点一致。
+            // 普通夹点索引 0 移动整块，索引 1 移动标注。
             points.Add(reference.Position);
-            points.Add(shape.WorldGrip(RectangleGripFrame.RevisionGrip));
             points.Add(shape.WorldGrip(RectangleGripFrame.LeaderEndGrip));
         }
 
@@ -199,8 +196,7 @@ namespace YCloud
 
         internal Point3d WorldGrip(int index)
         {
-            Point3d blockPoint = index == RectangleGripFrame.LeaderEndGrip ? LeaderEnd.Value :
-                index == RectangleGripFrame.RevisionGrip ? RevisionAnchor.Value : InBlock(Frame.GripPoint(index));
+            Point3d blockPoint = index == RectangleGripFrame.LeaderEndGrip ? LeaderEnd.Value : InBlock(Frame.GripPoint(index));
             return blockPoint.TransformBy(BlockToWorld);
         }
 

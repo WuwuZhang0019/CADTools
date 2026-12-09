@@ -239,15 +239,15 @@ namespace YCloudTests
             using (var points = new Point3dCollection())
             {
                 reference.GetGripPoints(points, new IntegerCollection(), new IntegerCollection());
-                if (!points.Cast<Point3d>().Any(point => point.IsEqualTo(center)) ||
+                if (points.Cast<Point3d>().Any(point => point.IsEqualTo(center)) ||
                     !points.Cast<Point3d>().Any(point => point.IsEqualTo(end)))
-                    throw new InvalidOperationException("原生普通夹点接口没有返回标注中心和引线端夹点。");
+                    throw new InvalidOperationException("原生普通夹点接口应只返回引线端的标注夹点。");
             }
             var grips = new GripDataCollection();
             reference.GetGripPoints(grips, 1, 5, Vector3d.ZAxis, (GetGripPointsFlags)0);
-            if (!grips.Cast<GripData>().Any(grip => grip.GripPoint.IsEqualTo(center) && grip.TriggerGrip) ||
+            if (grips.Cast<GripData>().Any(grip => grip.GripPoint.IsEqualTo(center)) ||
                 !grips.Cast<GripData>().Any(grip => grip.GripPoint.IsEqualTo(end) && grip.TriggerGrip))
-                throw new InvalidOperationException("原生扩展夹点接口没有返回可交互的标注夹点。");
+                throw new InvalidOperationException("原生扩展夹点接口应只返回可交互的引线端标注夹点。");
         }
 #endif
 
