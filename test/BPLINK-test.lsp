@@ -56,7 +56,7 @@
      (setq undo-open nil created nil)
      (princ (strcat "\nA 左下圆 [" (vla-get-Handle first) "]，B 右下圆 ["
                     (vla-get-Handle second) "]，C 右上嵌套矩形 [" (vla-get-Handle third) "]。"))
-     (princ "\n运行 BPLINK，先点 A，再从空白处拉框选中 B、C，最后回车。")
+     (princ "\n运行 2W，先点 A，再从空白处拉框选中 B、C，最后回车。")
      (princ "\n预期端点 (100,0) -> (900,0)，(1000,100) -> (1000,900)，全局宽度 50。")
     )
   )

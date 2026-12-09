@@ -690,14 +690,14 @@
   )
 )
 
-(defun c:BPLINK (/ *error* doc space layer selection-settings selected blocks plan segments segment coords object created undo-open)
+(defun bplink:run (/ *error* doc space layer selection-settings selected blocks plan segments segment coords object created undo-open)
   (defun *error* (message)
     (bplink:restore-selection selection-settings)
     (bplink:rollback doc undo-open created)
     (if message
       (if (wcmatch (strcase message) "*CANCEL*,*QUIT*,*BREAK*")
-        (princ "\n已取消 BPLINK。")
-        (princ (strcat "\nBPLINK: " message))
+        (princ "\n已取消图块连线。")
+        (princ (strcat "\n图块连线(2W): " message))
       )
     )
     (princ)
@@ -706,11 +706,11 @@
   (setq layer (getvar "CLAYER"))
   (cond
     ((or (/= 1 (getvar "TILEMODE")) (/= 0 (getvar "BLOCKEDITOR")))
-     (princ "\n请在模型标签页运行 BPLINK。"))
+     (princ "\n请在模型标签页运行 2W。"))
     ((not (bplink:output-layer-p layer))
      (princ "\n当前图层锁定或不可见，无法画线。"))
     ((not (bplink:undo-ready-p))
-     (princ "\n请启用完整撤销并结束已有撤销组后再运行 BPLINK。"))
+     (princ "\n请启用完整撤销并结束已有撤销组后再运行 2W。"))
     (t
      (setq doc (vla-get-ActiveDocument (vlax-get-acad-object))
            space (vla-get-ModelSpace doc)
@@ -751,7 +751,7 @@
             (setq undo-open nil created nil)
            )
          )
-         (princ (strcat "\nBPLINK 完成。选块 " (itoa (length blocks))
+         (princ (strcat "\n图块连线完成。选块 " (itoa (length blocks))
                         " 个，生成 " (itoa (length (car plan))) " 段，跳过 "
                         (itoa (cadr plan)) " 对。"))
        )
@@ -761,5 +761,11 @@
   (princ)
 )
 
-(princ "\nBPLINK 已加载。输入 BPLINK，在同一提示中点选或直接拉框，回车完成。")
+;; APPLOAD 独立使用时注册命令。工具集的 2W 已由 .NET 注册。
+(if (not bplink:toolkit-loading)
+  (progn
+    (defun c:2W () (bplink:run))
+    (princ "\n图块连线已加载。输入 2W，在同一提示中点选或直接拉框，回车完成。")
+  )
+)
 (princ)
