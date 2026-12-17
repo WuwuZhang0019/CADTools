@@ -32,5 +32,9 @@
 						ModuleName="./Contents/YCloud.dll"
 						AppDescription="升级云线"
 						LoadOnAutoCADStartup="True" />
+		<ComponentEntry AppName="ZYFTools.BlockLink"
+                        ModuleName="./Contents/Tools/BPLINK.lsp"
+                        PerDocument="True"
+                        LoadOnAutoCADStartup="True" />
 	</Components>
 </ApplicationPackage>

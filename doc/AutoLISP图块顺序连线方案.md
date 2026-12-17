@@ -1,6 +1,6 @@
 # AutoLISP 图块顺序连线实施方案
 
-日期：2026-12-09
+日期：2026-12-17
 
 状态：独立试用版已获用户确认，已接入 CADTools，集成入口待原生 AutoCAD 复测
 
@@ -85,11 +85,11 @@
 
 | 顺序 | 工作项 | 完成条件 |
 | --- | --- | --- |
-| 1. 独立脚本 | `Zyf.autoCAD/Tools/BPLINK.lsp` 在独立加载时注册 `c:2W`。选取、轮廓解析、端点计算和实体写入分开。优先跑通两圆、三块折线、矩形贴边和一次撤销。 | 在空白测试 DWG 中，从受信任位置 `APPLOAD` 后可直接运行 `2W`。模型空间内的坐标、宽度、图层和撤销符合预期。 |
+| 1. 独立脚本 | `Zyf.autoCAD/Tools/BPLINK.lsp` 在独立加载和插件包加载时均注册 `c:2W`。选取、轮廓解析、端点计算和实体写入分开。优先跑通两圆、三块折线、矩形贴边和一次撤销。 | 在空白测试 DWG 中，从受信任位置 `APPLOAD` 后可直接运行 `2W`。模型空间内的坐标、宽度、图层和撤销符合预期。 |
 | 2. 完整几何及异常 | 在同一脚本内补齐弧段、旧二维多段线、多外框筛选、镜像和非等比变换。用 `test/BPLINK-test.lsp` 的 `BPLINKTEST` 在测试 DWG 中生成可复建样本，并输出预期端点与参照句柄。 | 第 5 节的用例通过。有常用设备块样本时记录通过情况，遇到不受支持的块时记录其类型和跳过原因。 |
-| 3. CADTools 菜单 | `Zyf.autoCAD/ZYF.autoCAD.csproj` 将 `Tools\BPLINK.lsp` 原样复制至输出目录。`MyCommand.cs` 注册 `2W`，按当前 DLL 所在目录定位脚本，再向目标文档排队执行加载和 `bplink:run`。`App.cs` 的“17 图块连线(2W)”使用该命令。 | 工具集加载后，当前图纸可直接用菜单或命令行入口。核对新建、切换图纸后执行的目标以及加载路径。 |
+| 3. CADTools 菜单 | `Zyf.autoCAD/ZYF.autoCAD.csproj` 将 `Tools\BPLINK.lsp` 原样复制至输出目录。`PackageContents.xml` 按图纸加载脚本。`App.cs` 的“17 图块连线(2W)”使用该命令。 | 工具集加载后，当前图纸可直接用菜单或命令行入口。核对新建、切换图纸后执行的目标以及加载路径。 |
 
-菜单与命令行共享工具集的 `2W` 入口，使用 `Session | NoUndoMarker`，由 LSP 管理撤销。安装器 `installer/ZYFTools.iss` 递归取 Release 输出，安装复测时按实际包内的 `Contents/<槽位>/Tools/BPLINK.lsp` 验证。
+菜单与命令行共享脚本的 `c:2W`，由 LSP 管理撤销。仅用 NETLOAD 调试 DLL 时需另行 APPLOAD 脚本。安装器 `installer/ZYFTools.iss` 递归取 Release 输出，安装复测时按实际包内的 `Contents/<槽位>/Tools/BPLINK.lsp` 验证。
 
 ## 5. 测试和验收
 
@@ -116,5 +116,9 @@ python -X utf8 tools/check_gb2312_lsp.py
 dotnet build Zyf.autoCAD/ZYF.autoCAD.csproj -c Release
 Get-FileHash -LiteralPath 'Zyf.autoCAD/Tools/BPLINK.lsp', 'Zyf.autoCAD/bin/Release/net47/Tools/BPLINK.lsp'
 ```
+
+## 错题库 · 2026-12-17 空格重复了上一条命令
+
+旧版 C# 入口退出后才排队执行连线表达式。改为每张图纸直接注册 LISP 命令。实机待测，先完成 ZOOM，再用 2W 连线，空格应再次提示选块。分别从菜单和命令行执行，在新建图和切回原图后复测，并确认一次 U 能撤销最近一组连线。
 
 原生验收记录 CAD 版本、脚本实际加载路径、SHA-256、样本和命令行结果。按项目 `SupportedCADVersions` 中的 AutoCAD 2020、2021、2022 逐项记录实测状态。独立 `APPLOAD` 和安装后菜单两条入口都要验收，未运行的版本明确标为待测。

@@ -77,6 +77,12 @@ def active_slot(bundle):
     assert cloud.attrib["Version"] == "0.4.2" and cloud.attrib["LoadOnAutoCADStartup"].lower() == "true"
     cloud_module = (bundle / cloud.attrib["ModuleName"]).resolve()
     assert cloud_module == module.with_name("YCloud.dll") and cloud_module.is_file()
+    link = manifest.find("./Components/ComponentEntry[@AppName='ZYFTools.BlockLink']")
+    assert link.attrib["PerDocument"].lower() == "true"
+    assert link.attrib["LoadOnAutoCADStartup"].lower() == "true"
+    script = (bundle / link.attrib["ModuleName"]).resolve()
+    assert script == module.parent / "Tools" / "BPLINK.lsp"
+    assert script.read_bytes() == (ROOT / "Zyf.autoCAD/Tools/BPLINK.lsp").read_bytes()
     return module.parent
 
 

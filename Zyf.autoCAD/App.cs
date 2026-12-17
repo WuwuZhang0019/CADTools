@@ -21,7 +21,8 @@ namespace ZYF.autoCAD
     public class App : IExtensionApplication
     {
         private const string UpgradeCloudMenuName = "16 升级云线(YUI)";
-        private const string BlockLinkMenuName = "17 图块连线(" + MyCommand.BlockLinkCommandName + ")";
+        private const string BlockLinkCommandName = "2W";
+        private const string BlockLinkMenuName = "17 图块连线(" + BlockLinkCommandName + ")";
         private readonly string _menuGroup = "ZYFTools";
         private readonly string _path;
         private readonly string _root;
@@ -386,7 +387,7 @@ namespace ZYF.autoCAD
             {
                 if (_BlockLink == null)
                 {
-                    _BlockLink = new MenuMacro(Parent, BlockLinkMenuName, MyCommand.BlockLinkCommandName, "zyf_tag");
+                    _BlockLink = new MenuMacro(Parent, BlockLinkMenuName, BlockLinkCommandName, "zyf_tag");
                     _BlockLink.macro.SmallImage = $@"{_root}\resource\icon\home.ico";
                 }
                 return _BlockLink;
